@@ -1,0 +1,114 @@
+[
+ {
+  "file": "easy/Amazing Grace (Hymn).mid",
+  "title": "Amazing Grace (Hymn)",
+  "composer": "New Britain, 1829",
+  "category": "Hymns & Gospel",
+  "level": "easy"
+ },
+ {
+  "file": "easy/Frere Jacques.mid",
+  "title": "Frere Jacques",
+  "composer": "Traditional",
+  "category": "Kids & Folk",
+  "level": "easy"
+ },
+ {
+  "file": "easy/Jingle Bells.mid",
+  "title": "Jingle Bells",
+  "composer": "James Lord Pierpont",
+  "category": "Kids & Folk",
+  "level": "easy"
+ },
+ {
+  "file": "easy/Mary Had a Little Lamb.mid",
+  "title": "Mary Had a Little Lamb",
+  "composer": "Traditional",
+  "category": "Kids & Folk",
+  "level": "easy"
+ },
+ {
+  "file": "easy/Ode to Joy (Beethoven).mid",
+  "title": "Ode to Joy (Beethoven)",
+  "composer": "Ludwig van Beethoven",
+  "category": "Classical",
+  "level": "easy"
+ },
+ {
+  "file": "easy/Row Row Row Your Boat.mid",
+  "title": "Row Row Row Your Boat",
+  "composer": "Traditional",
+  "category": "Kids & Folk",
+  "level": "easy"
+ },
+ {
+  "file": "easy/Silent Night (Hymn).mid",
+  "title": "Silent Night (Hymn)",
+  "composer": "Franz Gruber",
+  "category": "Hymns & Gospel",
+  "level": "easy"
+ },
+ {
+  "file": "easy/Twinkle Twinkle Little Star.mid",
+  "title": "Twinkle Twinkle Little Star",
+  "composer": "Traditional",
+  "category": "Kids & Folk",
+  "level": "easy"
+ },
+ {
+  "file": "easy/When the Saints Go Marching In (Gospel).mid",
+  "title": "When the Saints Go Marching In (Gospel)",
+  "composer": "Traditional spiritual",
+  "category": "Hymns & Gospel",
+  "level": "easy"
+ },
+ {
+  "file": "medium/Canon in D - theme (Pachelbel).mid",
+  "title": "Canon in D - theme (Pachelbel)",
+  "composer": "Johann Pachelbel",
+  "category": "Classical",
+  "level": "medium"
+ },
+ {
+  "file": "medium/Fur Elise - opening (Beethoven).mid",
+  "title": "Fur Elise - opening (Beethoven)",
+  "composer": "Ludwig van Beethoven",
+  "category": "Classical",
+  "level": "medium"
+ },
+ {
+  "file": "medium/Greensleeves (Traditional).mid",
+  "title": "Greensleeves (Traditional)",
+  "composer": "Traditional",
+  "category": "Kids & Folk",
+  "level": "medium"
+ },
+ {
+  "file": "medium/Joy to the World (Hymn).mid",
+  "title": "Joy to the World (Hymn)",
+  "composer": "Antioch, arr. Lowell Mason",
+  "category": "Hymns & Gospel",
+  "level": "medium"
+ },
+ {
+  "file": "medium/Minuet in G (Petzold).mid",
+  "title": "Minuet in G (Petzold)",
+  "composer": "Christian Petzold",
+  "category": "Classical",
+  "level": "medium"
+ },
+ {
+  "file": "hard/Ode to Joy - full with chords (Beethoven).mid",
+  "title": "Ode to Joy - full with chords (Beethoven)",
+  "composer": "Ludwig van Beethoven",
+  "category": "Classical",
+  "level": "hard"
+ },
+ {
+  "file": "hard/Prelude in C - bars 1-11 (Bach).mid",
+  "title": "Prelude in C - bars 1-11 (Bach)",
+  "composer": "J. S. Bach",
+  "category": "Classical",
+  "level": "hard"
+ }
+]

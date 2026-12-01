@@ -297,6 +297,40 @@ def joy_to_the_world():
     write("medium", "Joy to the World (Hymn)", 100, S(rh), S(lh, vel=55))
 
 
+# title -> (composer / source, category)
+META = {
+    "Twinkle Twinkle Little Star": ("Traditional", "Kids & Folk"),
+    "Mary Had a Little Lamb": ("Traditional", "Kids & Folk"),
+    "Frere Jacques": ("Traditional", "Kids & Folk"),
+    "Row Row Row Your Boat": ("Traditional", "Kids & Folk"),
+    "Jingle Bells": ("James Lord Pierpont", "Kids & Folk"),
+    "Ode to Joy (Beethoven)": ("Ludwig van Beethoven", "Classical"),
+    "Fur Elise - opening (Beethoven)": ("Ludwig van Beethoven", "Classical"),
+    "Minuet in G (Petzold)": ("Christian Petzold", "Classical"),
+    "Canon in D - theme (Pachelbel)": ("Johann Pachelbel", "Classical"),
+    "Greensleeves (Traditional)": ("Traditional", "Kids & Folk"),
+    "Prelude in C - bars 1-11 (Bach)": ("J. S. Bach", "Classical"),
+    "Ode to Joy - full with chords (Beethoven)": ("Ludwig van Beethoven", "Classical"),
+    "Amazing Grace (Hymn)": ("New Britain, 1829", "Hymns & Gospel"),
+    "Silent Night (Hymn)": ("Franz Gruber", "Hymns & Gospel"),
+    "When the Saints Go Marching In (Gospel)": ("Traditional spiritual", "Hymns & Gospel"),
+    "Joy to the World (Hymn)": ("Antioch, arr. Lowell Mason", "Hymns & Gospel"),
+}
+
+
+def write_index():
+    import json
+    entries = []
+    for level in ("easy", "medium", "hard"):
+        for f in sorted(os.listdir(os.path.join(ROOT, level))):
+            title = f[:-4]
+            composer, category = META.get(title, ("", "Other"))
+            entries.append({"file": f"{level}/{f}", "title": title, "composer": composer,
+                            "category": category, "level": level})
+    with open(os.path.join(ROOT, "index.json"), "w") as fh:
+        json.dump(entries, fh, indent=1)
+
+
 if __name__ == "__main__":
     if os.path.isdir(ROOT):
         shutil.rmtree(ROOT)
@@ -305,5 +339,6 @@ if __name__ == "__main__":
                bach_prelude_c, ode_to_joy_chords,
                amazing_grace, silent_night, saints, joy_to_the_world]:
         fn()
+    write_index()
     for level in ("easy", "medium", "hard"):
         print(level, sorted(os.listdir(os.path.join(ROOT, level))))

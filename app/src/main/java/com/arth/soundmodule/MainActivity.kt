@@ -160,10 +160,11 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         val content = layoutInflater.inflate(R.layout.activity_main, null)
         tutorial = TutorialView(this, tutorialHost).apply { visibility = View.GONE }
-        setContentView(android.widget.FrameLayout(this).apply {
+        rootFrame = android.widget.FrameLayout(this).apply {
             addView(content)
             addView(tutorial)
-        })
+        }
+        setContentView(rootFrame)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         tvKeyboard = findViewById(R.id.tvKeyboard)
@@ -193,6 +194,11 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (browserOpen) {
+            closeBrowser()
+            if (tutorialOpen && !tutorial.hasSong) closeTutorial()
+            return
+        }
         if (tutorialOpen) { closeTutorial(); return }
         @Suppress("DEPRECATION")
         super.onBackPressed()
@@ -785,6 +791,7 @@ class MainActivity : Activity() {
     }
 
     private fun closeTutorial() {
+        closeBrowser()
         tutorial.stop()
         tutorialOpen = false
         tutorial.visibility = View.GONE
@@ -840,6 +847,7 @@ class MainActivity : Activity() {
             tutorial.setSong(song)
             tutorialMidiKey = key
             prefs.edit().putString("tutorialMidi", key).apply()
+            addRecent(key)
             true
         } catch (e: Exception) {
             Toast.makeText(this, "Couldn't read $name", Toast.LENGTH_LONG).show()
@@ -847,29 +855,55 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun chooseTutorialSong() {
-        val keys = mutableListOf<String>()
-        val labels = mutableListOf<String>()
-        demoNames().forEach { (lvl, path) ->
-            keys.add("demo:$path")
-            val title = titleOf(path)
-            val sacred = title.contains("(Hymn)") || title.contains("(Gospel)")
-            labels.add("${levels.first { it.first == lvl }.second}  ·  ${if (sacred) "⛪ " else ""}$title")
+    private lateinit var rootFrame: android.widget.FrameLayout
+    private var browser: SongBrowserView? = null
+
+    /** Built-in lessons (from assets/demos/index.json) plus the user's own MIDI files. */
+    private fun librarySongs(): List<LibrarySong> {
+        val list = mutableListOf<LibrarySong>()
+        try {
+            val arr = JSONArray(assets.open("demos/index.json").bufferedReader().use { it.readText() })
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(LibrarySong("demo:" + o.getString("file"), o.getString("title"),
+                    o.optString("composer"), o.optString("category", "Other"), o.optString("level", "easy")))
+            }
+        } catch (_: Exception) {
+            demoNames().forEach { (lvl, path) -> list.add(LibrarySong("demo:$path", titleOf(path), "", "Other", lvl)) }
         }
         midiDir().listFiles()?.filter { it.isFile && it.name.lowercase().let { n -> n.endsWith(".mid") || n.endsWith(".midi") } }
             ?.sortedBy { it.name.lowercase() }
-            ?.forEach { keys.add("file:${it.name}"); labels.add("📁 My file  ·  ${titleOf(it.name)}") }
-        keys.add("open")
-        labels.add("+ Open a MIDI file…")
-        AlertDialog.Builder(this)
-            .setTitle("Learn a song")
-            .setItems(labels.toTypedArray()) { _, which ->
-                val k = keys[which]
-                if (k == "open") pickMidi() else loadTutorialSong(k)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+            ?.forEach { list.add(LibrarySong("file:${it.name}", titleOf(it.name), "Your MIDI file", "My files", "custom")) }
+        return list
     }
+
+    private fun recentKeys(): List<String> =
+        prefs.getString("recentSongs", "")!!.split("\n").filter { it.isNotBlank() }
+
+    private fun addRecent(key: String) {
+        val r = (listOf(key) + recentKeys().filter { it != key }).take(10)
+        prefs.edit().putString("recentSongs", r.joinToString("\n")).apply()
+    }
+
+    private fun chooseTutorialSong() {
+        val b = browser ?: SongBrowserView(
+            this,
+            onPick = { s -> if (loadTutorialSong(s.key)) closeBrowser() },
+            onOpenFile = { pickMidi() },
+            onClose = { closeBrowser() },
+        ).also {
+            browser = it
+            rootFrame.addView(it)
+        }
+        b.visibility = View.VISIBLE
+        b.show(librarySongs(), recentKeys(), tutorialMidiKey)
+    }
+
+    private fun closeBrowser() {
+        browser?.visibility = View.GONE
+    }
+
+    private val browserOpen get() = browser?.visibility == View.VISIBLE
 
     private fun pickMidi() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -892,7 +926,7 @@ class MainActivity : Activity() {
             contentResolver.openInputStream(uri)!!.use { input ->
                 FileOutputStream(File(midiDir(), safeName)).use { input.copyTo(it) }
             }
-            loadTutorialSong("file:$safeName")
+            if (loadTutorialSong("file:$safeName")) closeBrowser()
         } catch (e: Exception) {
             Toast.makeText(this, "Couldn't copy $safeName", Toast.LENGTH_LONG).show()
         }
