@@ -36,8 +36,6 @@ class UsbDirect(
 
     private var device: UsbDevice? = null
     private var conn: UsbDeviceConnection? = null
-    private var claimed: UsbInterface? = null
-    private var thread: Thread? = null
     @Volatile private var running = false
     private var registered = false
 
@@ -102,27 +100,39 @@ class UsbDirect(
         open(d)
     }
 
+    private val claimedList = mutableListOf<UsbInterface>()
+    private val threads = mutableListOf<Thread>()
+
     private fun open(d: UsbDevice) {
         if (running) return
-        val t = findTarget(d) ?: run { status("${label(d)} has no input endpoint"); return }
+        val targets = allTargets(d)
+        if (targets.isEmpty()) { status("${label(d)} has no input endpoint\n${describe(d)}"); return }
         val c = usb.openDevice(d) ?: run { status("couldn't open ${label(d)}"); return }
-        // force = true detaches the system's own MIDI driver from this interface.
-        if (!c.claimInterface(t.intf, true)) {
-            c.close()
+        device = d
+        conn = c
+        running = true
+        val notes = mutableListOf<String>()
+        for (t in targets) {
+            // force = true detaches the system's own driver from this interface.
+            if (!c.claimInterface(t.intf, true)) {
+                notes.add("if${t.intf.id}: claim failed")
+                continue
+            }
+            claimedList.add(t.intf)
+            // Select the alternate setting that actually has the endpoint.
+            val alt = c.setInterface(t.intf)
+            notes.add("if${t.intf.id}/alt${t.intf.alternateSetting} ${if (alt) "" else "(setInterface failed) "}EP 0x%02X".format(t.ep.address))
+            threads.add(Thread({ readLoop(c, t) }, "usb-midi-in-${t.ep.address}").apply {
+                priority = Thread.MAX_PRIORITY
+                start()
+            })
+        }
+        if (threads.isEmpty()) {
+            stop()
             status("couldn't take over ${label(d)} (close other music apps)")
             return
         }
-        device = d
-        conn = c
-        claimed = t.intf
-        running = true
-        val desc = "iface ${t.intf.id} class ${t.intf.interfaceClass}/${t.intf.interfaceSubclass}, " +
-            "EP 0x%02X %s".format(t.ep.address, if (t.ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK) "bulk" else "int")
-        status("${label(d)} ✓  ($desc)")
-        thread = Thread({ readLoop(c, t) }, "usb-midi-in").apply {
-            priority = Thread.MAX_PRIORITY
-            start()
-        }
+        status("${label(d)} ✓ reading ${threads.size} input(s): ${notes.joinToString("; ")}\n${describe(d)}")
     }
 
     private fun readLoop(c: UsbDeviceConnection, t: Target) {
@@ -139,13 +149,49 @@ class UsbDirect(
             } else if (n < 0 && SystemClock.uptimeMillis() - started < 20) {
                 // Immediate failure (not a timeout): device is probably gone.
                 if (++errors > 50) {
-                    running = false
-                    main.post { status("lost connection to the USB keyboard") }
+                    main.post { status("lost connection to the USB keyboard (EP 0x%02X)".format(t.ep.address)) }
                     break
                 }
                 SystemClock.sleep(10)
             }
         }
+    }
+
+    /** One readable IN endpoint per interface number (using whichever alternate setting has it). */
+    private fun allTargets(d: UsbDevice): List<Target> {
+        val byId = linkedMapOf<Int, Target>()
+        for (i in 0 until d.interfaceCount) {
+            val intf = d.getInterface(i)
+            if (intf.interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE || intf.interfaceClass == UsbConstants.USB_CLASS_HUB) continue
+            val ep = (0 until intf.endpointCount).map { intf.getEndpoint(it) }.firstOrNull {
+                it.direction == UsbConstants.USB_DIR_IN &&
+                    (it.type == UsbConstants.USB_ENDPOINT_XFER_BULK || it.type == UsbConstants.USB_ENDPOINT_XFER_INT)
+            } ?: continue
+            val isMidi = intf.interfaceClass == UsbConstants.USB_CLASS_AUDIO && intf.interfaceSubclass == 3
+            val existing = byId[intf.id]
+            if (existing == null || (isMidi && !existing.isMidiClass)) byId[intf.id] = Target(intf, ep, isMidi)
+        }
+        return byId.values.toList()
+    }
+
+    /** Compact dump of the device's interfaces, for troubleshooting. */
+    private fun describe(d: UsbDevice): String {
+        val parts = (0 until d.interfaceCount).map { i ->
+            val f = d.getInterface(i)
+            val eps = (0 until f.endpointCount).joinToString(",") { e ->
+                val ep = f.getEndpoint(e)
+                val dir = if (ep.direction == UsbConstants.USB_DIR_IN) "in" else "out"
+                val type = when (ep.type) {
+                    UsbConstants.USB_ENDPOINT_XFER_BULK -> "b"
+                    UsbConstants.USB_ENDPOINT_XFER_INT -> "i"
+                    UsbConstants.USB_ENDPOINT_XFER_ISOC -> "iso"
+                    else -> "c"
+                }
+                "%02X%s%s".format(ep.address, dir, type)
+            }
+            "if${f.id}a${f.alternateSetting} c${f.interfaceClass}/${f.interfaceSubclass} [$eps]"
+        }
+        return "%04X:%04X ".format(d.vendorId, d.productId) + parts.joinToString(" ")
     }
 
     /** USB-MIDI 1.0 event packets: 4 bytes each, low nibble of byte 0 = code index. */
@@ -166,12 +212,12 @@ class UsbDirect(
 
     fun stop() {
         running = false
-        thread?.join(500)
-        thread = null
-        try { claimed?.let { conn?.releaseInterface(it) } } catch (_: Exception) {}
+        threads.forEach { it.join(500) }
+        threads.clear()
+        claimedList.forEach { intf -> try { conn?.releaseInterface(intf) } catch (_: Exception) {} }
+        claimedList.clear()
         try { conn?.close() } catch (_: Exception) {}
         conn = null
-        claimed = null
         device = null
     }
 
