@@ -101,6 +101,34 @@ class UsbDirect(
     }
 
     private val claimedList = mutableListOf<UsbInterface>()
+    private val okReads = java.util.concurrent.atomic.AtomicInteger(0)
+    private val zeroReads = java.util.concurrent.atomic.AtomicInteger(0)
+    private val timeouts = java.util.concurrent.atomic.AtomicInteger(0)
+    private var baseStatus = ""
+    private val statsTick = object : Runnable {
+        override fun run() {
+            if (!running) return
+            onStatus("$baseStatus\nreads: ${okReads.get()} data, ${zeroReads.get()} empty, ${timeouts.get()} waits")
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    /** Sends a harmless message to the keyboard; some firmwares only start talking after the host does. */
+    private fun wake(c: UsbDeviceConnection, d: UsbDevice) {
+        for (i in 0 until d.interfaceCount) {
+            val f = d.getInterface(i)
+            if (f.id !in claimedList.map { it.id }) continue
+            val out = (0 until f.endpointCount).map { f.getEndpoint(it) }.firstOrNull {
+                it.direction == UsbConstants.USB_DIR_OUT &&
+                    (it.type == UsbConstants.USB_ENDPOINT_XFER_BULK || it.type == UsbConstants.USB_ENDPOINT_XFER_INT)
+            } ?: continue
+            // USB-MIDI packets: Control Change 123 (all notes off) on ch.1, then Active Sensing.
+            val pkt = byteArrayOf(0x0B, 0xB0.toByte(), 123, 0, 0x0F, 0xFE.toByte(), 0, 0)
+            val sent = c.bulkTransfer(out, pkt, pkt.size, 200)
+            baseStatus += "\nwake → EP 0x%02X: %s".format(out.address, if (sent >= 0) "sent" else "failed")
+            return
+        }
+    }
     private val threads = mutableListOf<Thread>()
 
     private fun open(d: UsbDevice) {
@@ -132,7 +160,11 @@ class UsbDirect(
             status("couldn't take over ${label(d)} (close other music apps)")
             return
         }
-        status("${label(d)} ✓ reading ${threads.size} input(s): ${notes.joinToString("; ")}\n${describe(d)}")
+        baseStatus = "${label(d)} ✓ reading ${threads.size} input(s): ${notes.joinToString("; ")}\n${describe(d)}"
+        wake(c, d)
+        okReads.set(0); zeroReads.set(0); timeouts.set(0)
+        main.removeCallbacks(statsTick)
+        main.post(statsTick)
     }
 
     private fun readLoop(c: UsbDeviceConnection, t: Target) {
@@ -142,7 +174,10 @@ class UsbDirect(
         while (running) {
             val started = SystemClock.uptimeMillis()
             val n = c.bulkTransfer(t.ep, buf, buf.size, 250)
+            if (n == 0) zeroReads.incrementAndGet()
+            if (n < 0) timeouts.incrementAndGet()
             if (n > 0) {
+                okReads.incrementAndGet()
                 errors = 0
                 onRaw(buf, n)
                 if (t.isMidiClass) parseUsbMidi(buf, n) else streamParser.feed(buf, 0, n)
