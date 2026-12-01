@@ -41,6 +41,8 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.max
@@ -174,10 +176,14 @@ class MainActivity : Activity() {
 
         setupVelocity()
         setupVolume()
+        setupTranspose()
+        setupSongs()
+        tvKeyboard.setOnClickListener { setDetails(!showDetails) }
         setupButtons()
         setupPresetList()
         setupFonts()
         setupMidi()
+        setDetails(prefs.getBoolean("details", false))
     }
 
     override fun onDestroy() {
@@ -195,7 +201,7 @@ class MainActivity : Activity() {
     private fun setupMidi() {
         val mm = getSystemService(Context.MIDI_SERVICE) as? MidiManager
         if (mm == null) {
-            tvKeyboard.text = "Keyboard: this phone has no MIDI support"
+            keyboardText = "Keyboard: this phone has no MIDI support"
             return
         }
         midiManager = mm
@@ -379,7 +385,7 @@ class MainActivity : Activity() {
 
     private fun connectBluetooth(dev: BluetoothDevice, name: String) {
         val mm = midiManager ?: return
-        tvKeyboard.text = "Keyboard: connecting to $name (Bluetooth)…"
+        keyboardText = "Keyboard: connecting to $name (Bluetooth)…"
         mm.openBluetoothDevice(dev, { device ->
             if (device == null) {
                 updateKeyboardStatus("couldn't connect to $name over Bluetooth")
@@ -406,10 +412,10 @@ class MainActivity : Activity() {
                 names.isNotEmpty() -> "\nAlso: ${names.joinToString(", ")} ✓"
                 else -> ""
             }
-            tvKeyboard.text = "USB direct: ${usbDirectStatus ?: "…"}$extra"
+            keyboardText = "USB direct: ${usbDirectStatus ?: "…"}$extra"
             return
         }
-        tvKeyboard.text = when {
+        keyboardText = when {
             problem != null -> "Keyboard: $problem"
             names.isNotEmpty() -> "Keyboard: ${names.joinToString(", ")} ✓"
             opening.isNotEmpty() -> "Keyboard: connecting…"
@@ -442,19 +448,24 @@ class MainActivity : Activity() {
     /** Called on the MIDI thread. Every keyboard channel plays the selected sound. */
     private fun handleMidi(status: Int, d1: Int, d2: Int) {
         when (status and 0xF0) {
-            0x90 -> {
-                if (d2 == 0) {
-                    NativeEngine.noteOff(d1)
-                } else {
-                    val out = mapVelocity(d2)
-                    NativeEngine.noteOn(d1, out)
-                    showLastNote(d1, d2, out)
-                }
+            0x90 -> if (d2 == 0) releaseKey(d1) else {
+                val k = (d1 + transpose).coerceIn(0, 127)
+                held[d1] = k
+                val out = mapVelocity(d2)
+                NativeEngine.noteOn(k, out)
+                showLastNote(k, d2, out)
             }
-            0x80 -> NativeEngine.noteOff(d1)
+            0x80 -> releaseKey(d1)
             0xB0 -> NativeEngine.control(d1, d2)
             0xE0 -> NativeEngine.pitchBend(d1 or (d2 shl 7))
         }
+    }
+
+    /** Releases the note that was actually started for this key, even if transpose changed meanwhile. */
+    private fun releaseKey(key: Int) {
+        val k = held[key].takeIf { it >= 0 } ?: (key + transpose).coerceIn(0, 127)
+        held[key] = -1
+        NativeEngine.noteOff(k)
     }
 
     private var lastUiUpdate = 0L
@@ -469,6 +480,244 @@ class MainActivity : Activity() {
     private fun noteName(key: Int): String {
         val names = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
         return names[key % 12] + (key / 12 - 1)
+    }
+
+
+    // ---------------------------------------------------------------- compact status / details
+
+    private var keyboardFull = ""
+    private var showDetails = false
+    private var keyboardText: String
+        get() = keyboardFull
+        set(v) { keyboardFull = v; renderKeyboard() }
+
+    private fun renderKeyboard() {
+        tvKeyboard.text = if (showDetails) keyboardFull else shortKeyboard(keyboardFull)
+    }
+
+    private fun shortKeyboard(full: String): String {
+        val lines = full.lines()
+        val first = lines.firstOrNull() ?: return ""
+        val ports = Regex(" \\(\\d+ ports?\\)")
+        val usb = Regex("^USB direct: (.+?) ✓").find(first)
+        val main = if (usb != null) "Keyboard: ${usb.groupValues[1]} ✓ (USB)" else first.replace(ports, "")
+        val also = lines.firstOrNull { it.startsWith("Also: ") }?.replace(ports, "")
+        return if (also != null) "$main\n$also" else main
+    }
+
+    private fun setDetails(on: Boolean) {
+        showDetails = on
+        prefs.edit().putBoolean("details", on).apply()
+        val vis = if (on) View.VISIBLE else View.GONE
+        tvMidi.visibility = vis
+        tvAudio.visibility = vis
+        findViewById<View>(R.id.cbUsbDirect).visibility = vis
+        renderKeyboard()
+    }
+
+    // ---------------------------------------------------------------- transpose
+
+    @Volatile private var transpose = 0
+    private val held = IntArray(128) { -1 }
+    private lateinit var tvTranspose: TextView
+
+    private fun setupTranspose() {
+        tvTranspose = findViewById(R.id.tvTranspose)
+        findViewById<Button>(R.id.btnTrDown).setOnClickListener { setTranspose(transpose - 1) }
+        findViewById<Button>(R.id.btnTrUp).setOnClickListener { setTranspose(transpose + 1) }
+        tvTranspose.setOnClickListener { setTranspose(0) }
+        setTranspose(prefs.getInt("transpose", 0))
+    }
+
+    private fun setTranspose(v: Int) {
+        transpose = v.coerceIn(-24, 24)
+        prefs.edit().putInt("transpose", transpose).apply()
+        tvTranspose.text = if (transpose > 0) "+$transpose" else "$transpose"
+    }
+
+    // ---------------------------------------------------------------- song presets
+
+    private data class Song(
+        val name: String, val fontKey: String, val bank: Int, val number: Int,
+        val soundName: String, val transpose: Int, val volume: Int, val velocityMode: Int,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("name", name).put("font", fontKey).put("bank", bank).put("number", number)
+            .put("sound", soundName).put("transpose", transpose).put("volume", volume).put("velocity", velocityMode)
+
+        companion object {
+            fun fromJson(o: JSONObject) = Song(
+                o.getString("name"), o.optString("font", "builtin"), o.optInt("bank"), o.optInt("number"),
+                o.optString("sound"), o.optInt("transpose"), o.optInt("volume", 80), o.optInt("velocity"),
+            )
+        }
+    }
+
+    private var songs = mutableListOf<Song>()
+    private var currentSong: String? = null
+    private var pendingSong: Song? = null
+    private lateinit var btnSongs: Button
+
+    private fun setupSongs() {
+        btnSongs = findViewById(R.id.btnSongs)
+        songs = try {
+            val arr = JSONArray(prefs.getString("songs", "[]"))
+            (0 until arr.length()).map { Song.fromJson(arr.getJSONObject(it)) }.toMutableList()
+        } catch (_: Exception) { mutableListOf() }
+        currentSong = prefs.getString("currentSong", null)?.takeIf { n -> songs.any { it.name == n } }
+        updateSongButton()
+        btnSongs.setOnClickListener { showSongs() }
+        findViewById<Button>(R.id.btnSaveSong).setOnClickListener { saveSongDialog() }
+    }
+
+    private fun persistSongs() {
+        val arr = JSONArray()
+        songs.sortedBy { it.name.lowercase() }.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString("songs", arr.toString()).putString("currentSong", currentSong).apply()
+    }
+
+    private fun updateSongButton() {
+        btnSongs.text = when {
+            currentSong != null -> "♪ $currentSong"
+            songs.isEmpty() -> "Songs (none saved yet)"
+            else -> "Songs (${songs.size}) ▾"
+        }
+    }
+
+    private fun showSongs() {
+        if (songs.isEmpty()) {
+            Toast.makeText(this, "Pick a sound and settings, then tap \"Save song\"", Toast.LENGTH_LONG).show()
+            return
+        }
+        val sorted = songs.sortedBy { it.name.lowercase() }
+        val labels = sorted.map { s ->
+            val tr = if (s.transpose != 0) "  ·  transpose ${if (s.transpose > 0) "+" else ""}${s.transpose}" else ""
+            "${s.name}\n${s.soundName}$tr"
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Songs  (long-press to edit)")
+            .setItems(labels.toTypedArray()) { _, which -> applySong(sorted[which]) }
+            .setNegativeButton("Close", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.listView.setOnItemLongClickListener { _, _, pos, _ ->
+                dialog.dismiss()
+                editSongDialog(sorted[pos])
+                true
+            }
+        }
+        dialog.show()
+    }
+
+    private fun editSongDialog(song: Song) {
+        AlertDialog.Builder(this)
+            .setTitle(song.name)
+            .setItems(arrayOf("Update with current settings", "Rename", "Delete")) { _, which ->
+                when (which) {
+                    0 -> { captureSong(song.name)?.let { upsertSong(it, replacing = song.name) } }
+                    1 -> nameDialog("Rename song", song.name) { newName ->
+                        upsertSong(song.copy(name = newName), replacing = song.name)
+                    }
+                    2 -> AlertDialog.Builder(this)
+                        .setMessage("Delete \"${song.name}\"?")
+                        .setPositiveButton("Delete") { _, _ ->
+                            songs.removeAll { it.name == song.name }
+                            if (currentSong == song.name) currentSong = null
+                            persistSongs(); updateSongButton()
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            }
+            .show()
+    }
+
+    private fun saveSongDialog() {
+        nameDialog("Save song", currentSong ?: "") { name ->
+            val exists = songs.any { it.name.equals(name, ignoreCase = true) }
+            val song = captureSong(name) ?: return@nameDialog
+            if (exists) {
+                AlertDialog.Builder(this)
+                    .setMessage("\"$name\" already exists. Replace it with the current settings?")
+                    .setPositiveButton("Replace") { _, _ -> upsertSong(song, replacing = name) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            } else upsertSong(song, replacing = null)
+        }
+    }
+
+    private fun nameDialog(title: String, initial: String, onOk: (String) -> Unit) {
+        val input = EditText(this).apply {
+            setText(initial)
+            setSelection(initial.length)
+            hint = "Song name"
+            setSingleLine()
+        }
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val box = android.widget.FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); addView(input) }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("OK") { _, _ ->
+                val n = input.text.toString().trim()
+                if (n.isNotEmpty()) onOk(n)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Snapshot of the current sound + settings. */
+    private fun captureSong(name: String): Song? {
+        val font = currentFontKey ?: return null
+        val p = presets.firstOrNull { it.index == currentPreset } ?: return null
+        return Song(name, font, p.bank, p.number, p.name, transpose, sbVolume.progress, velocityMode)
+    }
+
+    private fun upsertSong(song: Song, replacing: String?) {
+        songs.removeAll { it.name.equals(replacing ?: song.name, ignoreCase = true) || it.name.equals(song.name, ignoreCase = true) }
+        songs.add(song)
+        currentSong = song.name
+        persistSongs()
+        updateSongButton()
+        Toast.makeText(this, "Saved \"${song.name}\"", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun applySong(song: Song) {
+        currentSong = song.name
+        persistSongs()
+        updateSongButton()
+        setTranspose(song.transpose)
+        sbVolume.progress = song.volume
+        prefs.edit().putInt("volume", song.volume).apply()
+        spVelocity.setSelection(song.velocityMode.coerceIn(0, velocityModes.size - 1))
+        val idx = fonts.indexOfFirst { it.key == song.fontKey }
+        if (idx < 0) {
+            Toast.makeText(this, "The SoundFont for this song is missing", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (song.fontKey == currentFontKey) {
+            selectSongSound(song)
+        } else {
+            pendingSong = song
+            ignoreFontSelection = true
+            spFont.setSelection(idx, false)
+            main.post { ignoreFontSelection = false }
+            loadFont(fonts[idx])
+        }
+    }
+
+    private fun selectSongSound(song: Song) {
+        val p = presets.firstOrNull { it.bank == song.bank && it.number == song.number }
+            ?: presets.firstOrNull { it.name == song.soundName }
+        if (p == null) {
+            Toast.makeText(this, "Sound \"${song.soundName}\" not found", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (etSearch.text.isNotEmpty()) etSearch.setText("")
+        selectPreset(p.index)
+        val pos = visible.indexOfFirst { it.index == p.index }
+        if (pos >= 0) lvPresets.setSelection(pos)
+        tvLast.text = "♪ ${song.name} — ${p.name}"
     }
 
     // ---------------------------------------------------------------- velocity
@@ -649,6 +898,8 @@ class MainActivity : Activity() {
         if (pos >= 0) lvPresets.setSelection(pos)
         tvLast.text = "Loaded ${presets.size} sounds from ${entry.label}"
         tvAudio.text = NativeEngine.audioInfo()
+        pendingSong?.takeIf { it.fontKey == entry.key }?.let { selectSongSound(it) }
+        pendingSong = null
     }
 
     private fun pickSoundFont() {

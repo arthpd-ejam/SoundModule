@@ -60,7 +60,33 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btnSongs"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:gravity="start|center_vertical"
+            android:singleLine="true"
+            android:textAllCaps="false"
+            android:textSize="16sp"
+            android:text="Songs" />
+
+        <Button
+            android:id="@+id/btnSaveSong"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Save song" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -102,7 +128,33 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Velocity  " />
+            android:text="Transpose" />
+
+        <Button
+            android:id="@+id/btnTrDown"
+            android:layout_width="56dp"
+            android:layout_height="wrap_content"
+            android:text="−" />
+
+        <TextView
+            android:id="@+id/tvTranspose"
+            android:layout_width="44dp"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text="0"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnTrUp"
+            android:layout_width="56dp"
+            android:layout_height="wrap_content"
+            android:text="+" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="   Vel." />
 
         <Spinner
             android:id="@+id/spVelocity"
