@@ -25,12 +25,16 @@ def vlq(n):
     return bytes(out)
 
 
-def track(name, notes, tempo=None):
+def track(name, notes, tempo=None, ts=None, shift=0.0):
     """notes: list of (start_beats, length_beats, key, velocity)."""
     ev = []
     if tempo:
         us = int(60_000_000 / tempo)
         ev.append((0, 0, b"\xff\x51\x03" + us.to_bytes(3, "big")))
+    if ts:
+        num, den = ts
+        ev.append((0, 0, b"\xff\x58\x04" + bytes([num, den.bit_length() - 1, 24, 8])))
+    notes = [(st + shift, ln, k, v) for st, ln, k, v in notes]
     nb = name.encode()
     ev.append((0, 0, b"\xff\x03" + vlq(len(nb)) + nb))
     for start, length, key, vel in notes:
@@ -47,9 +51,10 @@ def track(name, notes, tempo=None):
     return b"MTrk" + struct.pack(">I", len(data)) + data
 
 
-def write(level, title, tempo, rh, lh):
+def write(level, title, tempo, rh, lh, ts=(4, 4), shift=0.0):
+    """ts: time signature; shift: beats of silence added at the start so a pickup lands before bar 1."""
     os.makedirs(os.path.join(ROOT, level), exist_ok=True)
-    tracks = [track("Right Hand", rh, tempo), track("Left Hand", lh)]
+    tracks = [track("Right Hand", rh, tempo, ts, shift), track("Left Hand", lh, None, None, shift)]
     head = b"MThd" + struct.pack(">IHHH", 6, 1, len(tracks), PPQ)
     with open(os.path.join(ROOT, level, title + ".mid"), "wb") as f:
         f.write(head + b"".join(tracks))
@@ -130,7 +135,7 @@ def row_row():
           "C5:0.5 C5:0.5 C5:0.5 G4:0.5 G4:0.5 G4:0.5 E4:0.5 E4:0.5 E4:0.5 C4:0.5 C4:0.5 C4:0.5 "
           "G4:1 F4:0.5 E4:1 D4:0.5 C4:3")
     lh = "C3:3 C3:3 C3:3 C3:3 C3:3 C3:3 G2:3 C3:3"
-    write("easy", "Row Row Row Your Boat", 80, S(rh), S(lh, vel=55))
+    write("easy", "Row Row Row Your Boat", 80, S(rh), S(lh, vel=55), ts=(6, 8))
 
 
 def jingle_bells():
@@ -166,7 +171,7 @@ def fur_elise_opening():
     arp_a = "A2:.5 E3:.5 A3:.5 -:1.5 "
     arp_e = "E2:.5 E3:.5 G#3:.5 -:1.5 "
     lh = S(arp_a + arp_e + arp_a + "-:3 " + arp_a + arp_e + "A2:.5 E3:.5 A3:2", start=2 * s + 6 * s, vel=60)
-    write("medium", "Fur Elise - opening (Beethoven)", 70, seq(rh), lh)
+    write("medium", "Fur Elise - opening (Beethoven)", 70, seq(rh), lh, ts=(3, 4), shift=2)
 
 
 def minuet_in_g():
@@ -176,7 +181,7 @@ def minuet_in_g():
     rh = a + "F#4:1 G4:.5 A4:.5 B4:.5 G4:.5 A4:3 " + a + "A4:1 B4:.5 A4:.5 G4:.5 F#4:.5 G4:3"
     lh_a = "(G3,B3):2 A3:1 B3:3 C4:3 B3:3 A3:3 G3:3 "
     lh = lh_a + "D4:1 B3:1 G3:1 D3:3 " + lh_a + "C4:1 D4:1 D3:1 G2:3"
-    write("medium", "Minuet in G (Petzold)", 110, S(rh), S(lh, vel=60))
+    write("medium", "Minuet in G (Petzold)", 110, S(rh), S(lh, vel=60), ts=(3, 4))
 
 
 def canon_in_d():
@@ -197,7 +202,7 @@ def greensleeves():
     rh = a + b
     lh = ("-:1 A2:3 C3:3 G2:3 E2:3 A2:3 E2:3 E2:3 E2:2 "
           "-:1 A2:3 C3:3 G2:3 E2:3 A2:1.5 E2:1.5 E2:3 A2:3")
-    write("medium", "Greensleeves (Traditional)", 100, S(rh), S(lh, vel=60))
+    write("medium", "Greensleeves (Traditional)", 100, S(rh), S(lh, vel=60), ts=(3, 4), shift=2)
 
 
 # ================================================================ HARD
@@ -255,7 +260,7 @@ def amazing_grace():
           "B4:2 A4:1 G4:3")
     lh = ("-:1 (G2,D3):3 (G2,D3):3 (C3,G3):3 (G2,D3):3 (G2,D3):3 (E2,B2):3 (D2,A2):3 "
           "(G2,D3):3 (G2,D3):3 (C3,G3):3 (G2,D3):3 (E2,B2):3 (D2,A2):3 (G2,D3):3")
-    write("easy", "Amazing Grace (Hymn)", 80, S(rh), S(lh, vel=55))
+    write("easy", "Amazing Grace (Hymn)", 80, S(rh), S(lh, vel=55), ts=(3, 4), shift=2)
 
 
 def silent_night():
@@ -266,7 +271,7 @@ def silent_night():
           "D5:2 D5:1 F5:1.5 D5:.5 B4:1 C5:3 E5:3 C5:1.5 G4:.5 E4:1 G4:1.5 F4:.5 D4:1 C4:6")
     lh = ("(C3,G3):6 (C3,G3):6 (G2,D3):6 (C3,G3):6 (F2,C3):6 (C3,G3):6 (F2,C3):6 (C3,G3):6 "
           "(G2,D3):6 (C3,G3):6 C3:3 G2:3 (C3,G3):6")
-    write("easy", "Silent Night (Hymn)", 72, S(rh), S(lh, vel=50))
+    write("easy", "Silent Night (Hymn)", 72, S(rh), S(lh, vel=50), ts=(6, 8))
 
 
 def saints():
@@ -277,7 +282,7 @@ def saints():
           "E4:1 F4:1 G4:2 E4:2 C4:2 D4:2 C4:4")
     lh = ("C3:4 C3:4 C3:4 C3:4 C3:4 C3:4 G2:4 G2:4 "
           "C3:4 C3:4 F2:6 C3:6 G2:4 C3:4")
-    write("easy", "When the Saints Go Marching In (Gospel)", 120, S(rh), S(lh, vel=55))
+    write("easy", "When the Saints Go Marching In (Gospel)", 120, S(rh), S(lh, vel=55), shift=1)
 
 
 def joy_to_the_world():

@@ -190,13 +190,20 @@ class MainActivity : Activity() {
         setupFonts()
         setupMidi()
         setDetails(prefs.getBoolean("details", false))
+        if (LEARN_ONLY) {
+            content.visibility = View.GONE
+            setTranspose(0)
+            openTutorial()
+        }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (settingsOpen) { closeSettings(); return }
+        if (LEARN_ONLY && !browserOpen) { finish(); return }
         if (browserOpen) {
             closeBrowser()
-            if (tutorialOpen && !tutorial.hasSong) closeTutorial()
+            if (tutorialOpen && !tutorial.hasSong && !LEARN_ONLY) closeTutorial()
             return
         }
         if (tutorialOpen) { closeTutorial(); return }
@@ -525,6 +532,10 @@ class MainActivity : Activity() {
 
     private fun renderKeyboard() {
         tvKeyboard.text = if (showDetails) keyboardFull else shortKeyboard(keyboardFull)
+        val short = shortKeyboard(keyboardFull).lines().first().removePrefix("Keyboard: ")
+        val connected = openMidi.isNotEmpty() || (usbDirectOn && usbDirectStatus?.contains("✓") == true)
+        if (::tutorial.isInitialized) tutorial.setKeyboardStatus(if (connected) short else "No keyboard", connected)
+        settingsKeyboardStatus?.text = short
     }
 
     private fun shortKeyboard(full: String): String {
@@ -759,6 +770,87 @@ class MainActivity : Activity() {
     }
 
 
+
+    // ---------------------------------------------------------------- Learn-only app: settings
+
+    private val LEARN_ONLY = true
+
+    /** Sounds offered in Learn mode: label, GM bank, GM program (0-based). */
+    private val learnSounds = listOf(
+        Triple("Grand Piano", 0, 0), Triple("Bright Piano", 0, 1), Triple("Electric Piano", 0, 4),
+        Triple("FM Piano", 0, 5), Triple("Church Organ", 0, 19), Triple("Organ", 0, 16),
+        Triple("Strings", 0, 48), Triple("Choir", 0, 52),
+    )
+
+    private fun applyLearnSound() {
+        val (_, bank, number) = learnSounds[prefs.getInt("learnSound", 0).coerceIn(0, learnSounds.size - 1)]
+        if (currentFontKey != builtInKey) {
+            fonts.firstOrNull { it.key == builtInKey }?.let { loadFont(it) }
+            return
+        }
+        presets.firstOrNull { it.bank == bank && it.number == number }?.let { selectPreset(it.index) }
+    }
+
+    private var settings: SettingsView? = null
+    private var settingsKeyboardStatus: TextView? = null
+    private val settingsOpen get() = settings?.visibility == View.VISIBLE
+
+    private fun openSettings() {
+        val v = settings ?: SettingsView(this) { closeSettings() }.also {
+            settings = it
+            rootFrame.addView(it)
+        }
+        v.clear()
+        v.section("Keyboard")
+        settingsKeyboardStatus = v.status("Connection", shortKeyboard(keyboardFull).lines().first().removePrefix("Keyboard: "),
+            listOf("Bluetooth…" to { onBluetoothClicked() }))
+        v.toggle("USB direct", usbDirectOn) { setUsbDirect(it) }
+        v.note("Keep on for USB keyboards like the GMB BX1. Turn off only if your USB keyboard stops working.")
+        val sizes = listOf(49, 61, 76, 88)
+        v.options("My keyboard", sizes.map { "$it keys" }, sizes.indexOf(prefs.getInt("kbSize", 61)).coerceAtLeast(1)) {
+            prefs.edit().putInt("kbSize", sizes[it]).apply(); tutorial.applySettings()
+        }
+        v.options("Notes outside my keys", listOf("Move into range", "Leave as written"), if (prefs.getBoolean("foldNotes", true)) 0 else 1) {
+            prefs.edit().putBoolean("foldNotes", it == 0).apply(); tutorial.applySettings()
+        }
+        v.note("Songs written for 88 keys: notes you don't have are moved up/down an octave (marked ▲/▼).")
+        v.options("Screen shows", listOf("My whole keyboard", "Zoom to song"), if (prefs.getBoolean("zoomToSong", false)) 1 else 0) {
+            prefs.edit().putBoolean("zoomToSong", it == 1).apply(); tutorial.applySettings()
+        }
+        v.options("Velocity", velocityModes.map { it.substringBefore(" (") }, velocityMode) {
+            velocityMode = it; prefs.edit().putInt("velocityMode", it).apply()
+        }
+
+        v.section("Sound")
+        v.options("Instrument", learnSounds.map { it.first }, prefs.getInt("learnSound", 0)) {
+            prefs.edit().putInt("learnSound", it).apply(); applyLearnSound()
+        }
+        v.slider("Volume", prefs.getInt("volume", 80), 100) {
+            applyVolume(it); prefs.edit().putInt("volume", it).apply()
+        }
+        v.toggle("Effect sounds", prefs.getBoolean("fxSounds", true)) {
+            prefs.edit().putBoolean("fxSounds", it).apply(); tutorial.applySettings()
+        }
+
+        v.section("Practice")
+        v.options("Note names", listOf("Off", "C D E", "Do Re Mi"), prefs.getInt("noteNames", 1)) {
+            prefs.edit().putInt("noteNames", it).apply(); tutorial.applySettings()
+        }
+        v.toggle("Count-in", prefs.getBoolean("countIn", true)) {
+            prefs.edit().putBoolean("countIn", it).apply(); tutorial.applySettings()
+        }
+        v.toggle("Metronome", prefs.getBoolean("metronome", false)) {
+            prefs.edit().putBoolean("metronome", it).apply(); tutorial.applySettings()
+        }
+        v.visibility = View.VISIBLE
+    }
+
+    private fun closeSettings() {
+        settings?.visibility = View.GONE
+        settingsKeyboardStatus = null
+        tutorial.applySettings()
+    }
+
     // ---------------------------------------------------------------- learn mode (falling notes)
 
     private lateinit var tutorial: TutorialView
@@ -771,8 +863,8 @@ class MainActivity : Activity() {
             NativeEngine.noteOn((key + transpose).coerceIn(0, 127), velocity)
         override fun tutorialNoteOff(key: Int) =
             NativeEngine.noteOff((key + transpose).coerceIn(0, 127))
-        override fun tutorialClose() = closeTutorial()
         override fun tutorialChooseSong() = chooseTutorialSong()
+        override fun tutorialOpenSettings() = openSettings()
         override fun tutorialFx(kind: Int) = NativeEngine.playFx(kind)
         override fun tutorialPrefs(): SharedPreferences = prefs
     }
@@ -844,7 +936,7 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "No notes found in $name", Toast.LENGTH_LONG).show()
                 return false
             }
-            tutorial.setSong(song)
+            tutorial.setSong(song, key)
             tutorialMidiKey = key
             prefs.edit().putString("tutorialMidi", key).apply()
             addRecent(key)
@@ -896,7 +988,9 @@ class MainActivity : Activity() {
             rootFrame.addView(it)
         }
         b.visibility = View.VISIBLE
-        b.show(librarySongs(), recentKeys(), tutorialMidiKey)
+        val songs = librarySongs()
+        val best = songs.associate { it.key to prefs.getInt("bestStars:${it.key}", -1) }.filterValues { it >= 0 }
+        b.show(songs, recentKeys(), tutorialMidiKey, best)
     }
 
     private fun closeBrowser() {
@@ -1112,6 +1206,7 @@ class MainActivity : Activity() {
         tvAudio.text = NativeEngine.audioInfo()
         pendingSong?.takeIf { it.fontKey == entry.key }?.let { selectSongSound(it) }
         pendingSong = null
+        if (LEARN_ONLY && entry.key == builtInKey) applyLearnSound()
     }
 
     private fun pickSoundFont() {

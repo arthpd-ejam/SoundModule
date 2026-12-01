@@ -2,20 +2,32 @@ package com.arth.soundmodule
 
 /** One note of a tutorial song. hand: 0 = right, 1 = left. */
 class TutorialNote(
-    val key: Int,
+    /** Pitch as written in the file. */
+    val origKey: Int,
     val start: Double,
     val end: Double,
     val velocity: Int,
     val hand: Int,
 ) {
-    /** 0 = pending, 1 = hit / played, 2 = missed */
+    /** Pitch to play/show (may be moved by octaves to fit the player's keyboard). */
+    var key = origKey
+    /** 0 = pending, 1 = hit / played, 2 = missed, 3 = skipped (before a seek point) */
     var state = 0
 }
 
-class TutorialSong(val title: String, val notes: List<TutorialNote>) {
+/**
+ * beatSec: length of one beat (time-signature denominator) in seconds at the first tempo;
+ * beatsPerBar: time-signature numerator.
+ */
+class TutorialSong(
+    val title: String,
+    val notes: List<TutorialNote>,
+    val beatSec: Double = 0.5,
+    val beatsPerBar: Int = 4,
+) {
     val duration: Double = notes.maxOfOrNull { it.end } ?: 0.0
-    val minKey: Int = notes.minOfOrNull { it.key } ?: 60
-    val maxKey: Int = notes.maxOfOrNull { it.key } ?: 72
+    val minKey: Int get() = notes.minOfOrNull { it.key } ?: 60
+    val maxKey: Int get() = notes.maxOfOrNull { it.key } ?: 72
     fun reset() = notes.forEach { it.state = 0 }
 }
 
@@ -51,6 +63,9 @@ object MidiFile {
         val ppq = if (division and 0x8000 != 0) 480 else division.coerceAtLeast(1)
 
         val tempos = mutableListOf(0L to 500_000)
+        var tsNum = 4
+        var tsDen = 4
+        var tsSeen = false
         val names = mutableMapOf<Int, String>()
         val raw = mutableListOf<RawNote>()
 
@@ -76,6 +91,12 @@ object MidiFile {
                             when {
                                 type == 0x51 && l == 3 -> tempos.add(tick to ((r.u8() shl 16) or (r.u8() shl 8) or r.u8()))
                                 type == 0x03 && l > 0 -> names[track] = r.str(l)
+                                type == 0x58 && l >= 2 && !tsSeen -> {
+                                    tsNum = r.u8().coerceIn(1, 32)
+                                    tsDen = 1 shl r.u8().coerceIn(0, 5)
+                                    tsSeen = true
+                                    r.p += l - 2
+                                }
                                 else -> r.p += l
                             }
                         }
@@ -126,7 +147,9 @@ object MidiFile {
             val e = maxOf(secs(n.endTick), s + 0.05)
             TutorialNote(n.key, s, e, n.vel, hands(n))
         }.sortedWith(compareBy({ it.start }, { it.key }))
-        return TutorialSong(title, notes)
+        val firstTempo = sorted.lastOrNull { it.first == 0L }?.second ?: sorted.first().second
+        val beatSec = firstTempo / 1e6 * 4.0 / tsDen
+        return TutorialSong(title, notes, beatSec, tsNum)
     }
 
     /** Decides which hand plays each note: by track name, else by track order, else by pitch. */

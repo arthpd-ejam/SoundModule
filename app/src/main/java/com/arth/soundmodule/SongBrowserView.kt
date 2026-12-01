@@ -42,6 +42,7 @@ class SongBrowserView(
     private var all = listOf<LibrarySong>()
     private var recent = listOf<String>()
     private var currentKey: String? = null
+    private var best = mapOf<String, Int>()
 
     private var levelFilter = "all"
     private var categoryFilter = "All"
@@ -154,7 +155,8 @@ class SongBrowserView(
         buildChips()
     }
 
-    fun show(songs: List<LibrarySong>, recentKeys: List<String>, current: String?) {
+    fun show(songs: List<LibrarySong>, recentKeys: List<String>, current: String?, bestStars: Map<String, Int> = emptyMap()) {
+        best = bestStars
         all = songs
         recent = recentKeys
         currentKey = current
@@ -221,7 +223,7 @@ class SongBrowserView(
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
             val card = (convertView as? Card) ?: Card(context)
-            card.bind(shown[position], shown[position].key == currentKey)
+            card.bind(shown[position], shown[position].key == currentKey, best[shown[position].key])
             return card
         }
     }
@@ -247,9 +249,10 @@ class SongBrowserView(
             addView(badge); addView(title); addView(composer); addView(category)
         }
 
-        fun bind(s: LibrarySong, isCurrent: Boolean) {
+        fun bind(s: LibrarySong, isCurrent: Boolean, stars: Int?) {
             val lc = levelColor(s.level)
-            badge.text = "● " + levelLabel(s.level) + if (isCurrent) "   ▶ NOW LOADED" else ""
+            val starText = if (stars != null) "   " + "★".repeat(stars) + "☆".repeat(3 - stars) else ""
+            badge.text = "● " + levelLabel(s.level) + starText + if (isCurrent) "   ▶ LOADED" else ""
             badge.setTextColor(lc)
             title.text = s.title
                 .replace(Regex("\\s*\\((Hymn|Gospel|Traditional)\\)"), "")

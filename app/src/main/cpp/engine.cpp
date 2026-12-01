@@ -234,11 +234,13 @@ private:
         }
     }
 
-    // 1 = correct ("perfect"), 2 = wrong ("oops"), 3 = combo sparkle
+    // 1 = correct ("perfect"), 2 = wrong ("oops"), 3 = combo sparkle, 4/5 = metronome accent/tick
     void startFx(int kind) {
         switch (kind) {
             case 1: addFxVoice(2093.0f, 2093.0f, 0.05f, 0.09f); break;                   // soft high tick (C7)
             case 2: addFxVoice(220.0f, 150.0f, 0.10f, 0.18f); break;                      // soft low "bonk"
+            case 4: addFxVoice(1760.0f, 1600.0f, 0.16f, 0.035f); break;                    // metronome accent
+            case 5: addFxVoice(1320.0f, 1200.0f, 0.10f, 0.028f); break;                    // metronome tick
             case 3: addFxVoice(1567.98f, 1567.98f, 0.05f, 0.15f);                          // G6
                     addFxVoice(2093.0f, 2093.0f, 0.05f, 0.18f, 0.07f);                     // C7
                     addFxVoice(2637.0f, 2637.0f, 0.05f, 0.25f, 0.14f); break;              // E7
