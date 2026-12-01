@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Any USB MIDI device (USB Audio class 1, MIDI Streaming subclass 3) -->
+    <usb-device class="1" subclass="3" />
+    <!-- GMB BX1-61 ("GENERAL", 7777:8899) -->
+    <usb-device vendor-id="30583" product-id="34969" />
+</resources>

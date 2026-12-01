@@ -198,6 +198,17 @@ class MainActivity : Activity() {
         super.onBackPressed()
     }
 
+    /** Android opens the app (and grants USB access) when a USB keyboard is plugged in. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            main.postDelayed({
+                if (usbDirectOn) usbDirect?.start() ?: setUsbDirect(true) else connectAll()
+            }, 400)
+        }
+    }
+
     override fun onDestroy() {
         tutorial.stop()
         stopBleScan()
@@ -226,7 +237,7 @@ class MainActivity : Activity() {
                 connectAll()
             }
         }, main)
-        usbDirectOn = prefs.getBoolean("usbDirect", false)
+        usbDirectOn = prefs.getBoolean("usbDirect", true)
         findViewById<CheckBox>(R.id.cbUsbDirect).apply {
             isChecked = usbDirectOn
             setOnCheckedChangeListener { _, checked -> setUsbDirect(checked) }
@@ -526,7 +537,6 @@ class MainActivity : Activity() {
         val vis = if (on) View.VISIBLE else View.GONE
         tvMidi.visibility = vis
         tvAudio.visibility = vis
-        findViewById<View>(R.id.cbUsbDirect).visibility = vis
         renderKeyboard()
     }
 

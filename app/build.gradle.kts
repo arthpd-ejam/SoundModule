@@ -11,8 +11,8 @@ android {
         applicationId = "com.arth.soundmodule"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.12"
+        versionCode = 13
+        versionName = "0.13"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
