@@ -157,7 +157,12 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
+        val content = layoutInflater.inflate(R.layout.activity_main, null)
+        tutorial = TutorialView(this, tutorialHost).apply { visibility = View.GONE }
+        setContentView(android.widget.FrameLayout(this).apply {
+            addView(content)
+            addView(tutorial)
+        })
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -186,7 +191,15 @@ class MainActivity : Activity() {
         setDetails(prefs.getBoolean("details", false))
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (tutorialOpen) { closeTutorial(); return }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
     override fun onDestroy() {
+        tutorial.stop()
         stopBleScan()
         usbDirect?.disable()
         closeMidi()
@@ -454,6 +467,7 @@ class MainActivity : Activity() {
                 val out = mapVelocity(d2)
                 NativeEngine.noteOn(k, out)
                 showLastNote(k, d2, out)
+                if (tutorialOpen) main.post { tutorial.userNoteOn(d1) }
             }
             0x80 -> releaseKey(d1)
             0xB0 -> NativeEngine.control(d1, d2)
@@ -466,6 +480,7 @@ class MainActivity : Activity() {
         val k = held[key].takeIf { it >= 0 } ?: (key + transpose).coerceIn(0, 127)
         held[key] = -1
         NativeEngine.noteOff(k)
+        if (tutorialOpen) main.post { tutorial.userNoteOff(key) }
     }
 
     private var lastUiUpdate = 0L
@@ -540,15 +555,18 @@ class MainActivity : Activity() {
     private data class Song(
         val name: String, val fontKey: String, val bank: Int, val number: Int,
         val soundName: String, val transpose: Int, val volume: Int, val velocityMode: Int,
+        val midi: String? = null,
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("name", name).put("font", fontKey).put("bank", bank).put("number", number)
             .put("sound", soundName).put("transpose", transpose).put("volume", volume).put("velocity", velocityMode)
+            .apply { if (midi != null) put("midi", midi) }
 
         companion object {
             fun fromJson(o: JSONObject) = Song(
                 o.getString("name"), o.optString("font", "builtin"), o.optInt("bank"), o.optInt("number"),
                 o.optString("sound"), o.optInt("transpose"), o.optInt("volume", 80), o.optInt("velocity"),
+                o.optString("midi").takeIf { it.isNotEmpty() },
             )
         }
     }
@@ -568,6 +586,8 @@ class MainActivity : Activity() {
         updateSongButton()
         btnSongs.setOnClickListener { showSongs() }
         findViewById<Button>(R.id.btnSaveSong).setOnClickListener { saveSongDialog() }
+        findViewById<Button>(R.id.btnLearn).setOnClickListener { openTutorial() }
+        tutorialMidiKey = prefs.getString("tutorialMidi", null)
     }
 
     private fun persistSongs() {
@@ -592,7 +612,8 @@ class MainActivity : Activity() {
         val sorted = songs.sortedBy { it.name.lowercase() }
         val labels = sorted.map { s ->
             val tr = if (s.transpose != 0) "  ·  transpose ${if (s.transpose > 0) "+" else ""}${s.transpose}" else ""
-            "${s.name}\n${s.soundName}$tr"
+            val lesson = if (s.midi != null) "  ·  🎹 lesson" else ""
+            "${s.name}\n${s.soundName}$tr$lesson"
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle("Songs  (long-press to edit)")
@@ -670,7 +691,7 @@ class MainActivity : Activity() {
     private fun captureSong(name: String): Song? {
         val font = currentFontKey ?: return null
         val p = presets.firstOrNull { it.index == currentPreset } ?: return null
-        return Song(name, font, p.bank, p.number, p.name, transpose, sbVolume.progress, velocityMode)
+        return Song(name, font, p.bank, p.number, p.name, transpose, sbVolume.progress, velocityMode, tutorialMidiKey)
     }
 
     private fun upsertSong(song: Song, replacing: String?) {
@@ -683,6 +704,7 @@ class MainActivity : Activity() {
     }
 
     private fun applySong(song: Song) {
+        if (song.midi != null) loadTutorialSong(song.midi)
         currentSong = song.name
         persistSongs()
         updateSongButton()
@@ -718,6 +740,116 @@ class MainActivity : Activity() {
         val pos = visible.indexOfFirst { it.index == p.index }
         if (pos >= 0) lvPresets.setSelection(pos)
         tvLast.text = "♪ ${song.name} — ${p.name}"
+    }
+
+
+    // ---------------------------------------------------------------- learn mode (falling notes)
+
+    private lateinit var tutorial: TutorialView
+    @Volatile private var tutorialOpen = false
+    private var tutorialMidiKey: String? = null
+    private val midiRequest = 43
+
+    private val tutorialHost = object : TutorialView.Host {
+        override fun tutorialNoteOn(key: Int, velocity: Int) =
+            NativeEngine.noteOn((key + transpose).coerceIn(0, 127), velocity)
+        override fun tutorialNoteOff(key: Int) =
+            NativeEngine.noteOff((key + transpose).coerceIn(0, 127))
+        override fun tutorialClose() = closeTutorial()
+        override fun tutorialChooseSong() = chooseTutorialSong()
+    }
+
+    private fun midiDir(): File = File(filesDir, "midi").apply { mkdirs() }
+
+    private fun openTutorial() {
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        tutorial.visibility = View.VISIBLE
+        tutorialOpen = true
+        val key = tutorialMidiKey
+        if (!tutorial.hasSong) {
+            if (key == null || !loadTutorialSong(key)) chooseTutorialSong()
+        }
+    }
+
+    private fun closeTutorial() {
+        tutorial.stop()
+        tutorialOpen = false
+        tutorial.visibility = View.GONE
+        NativeEngine.allNotesOff()
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+
+    private fun demoNames(): List<String> =
+        (assets.list("demos") ?: emptyArray()).filter { it.lowercase().endsWith(".mid") }.sorted()
+
+    private fun titleOf(fileName: String) =
+        fileName.substringBeforeLast('.').replace(Regex("^\\d+ - "), "")
+
+    /** key is "demo:<file>" or "file:<file>". Returns false if it couldn't be loaded. */
+    private fun loadTutorialSong(key: String): Boolean {
+        val name = key.substringAfter(':')
+        return try {
+            val bytes = if (key.startsWith("demo:")) assets.open("demos/$name").use { it.readBytes() }
+                        else File(midiDir(), name).readBytes()
+            val song = MidiFile.parse(bytes, titleOf(name))
+            if (song.notes.isEmpty()) {
+                Toast.makeText(this, "No notes found in $name", Toast.LENGTH_LONG).show()
+                return false
+            }
+            tutorial.setSong(song)
+            tutorialMidiKey = key
+            prefs.edit().putString("tutorialMidi", key).apply()
+            true
+        } catch (e: Exception) {
+            Toast.makeText(this, "Couldn't read $name", Toast.LENGTH_LONG).show()
+            false
+        }
+    }
+
+    private fun chooseTutorialSong() {
+        val keys = mutableListOf<String>()
+        val labels = mutableListOf<String>()
+        demoNames().forEach { keys.add("demo:$it"); labels.add("Demo: ${titleOf(it)}") }
+        midiDir().listFiles()?.filter { it.isFile && it.name.lowercase().let { n -> n.endsWith(".mid") || n.endsWith(".midi") } }
+            ?.sortedBy { it.name.lowercase() }
+            ?.forEach { keys.add("file:${it.name}"); labels.add(titleOf(it.name)) }
+        keys.add("open")
+        labels.add("+ Open a MIDI file…")
+        AlertDialog.Builder(this)
+            .setTitle("Learn a song")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val k = keys[which]
+                if (k == "open") pickMidi() else loadTutorialSong(k)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun pickMidi() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, midiRequest)
+    }
+
+    private fun importMidi(uri: Uri) {
+        val name = displayName(uri) ?: "song.mid"
+        val lower = name.lowercase()
+        if (!lower.endsWith(".mid") && !lower.endsWith(".midi")) {
+            Toast.makeText(this, "Please pick a .mid file", Toast.LENGTH_LONG).show()
+            return
+        }
+        val safeName = name.replace(Regex("[^A-Za-z0-9._ ()-]"), "_")
+        try {
+            contentResolver.openInputStream(uri)!!.use { input ->
+                FileOutputStream(File(midiDir(), safeName)).use { input.copyTo(it) }
+            }
+            loadTutorialSong("file:$safeName")
+        } catch (e: Exception) {
+            Toast.makeText(this, "Couldn't copy $safeName", Toast.LENGTH_LONG).show()
+        }
     }
 
     // ---------------------------------------------------------------- velocity
@@ -915,9 +1047,12 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != pickRequest || resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        importSoundFont(uri)
+        when (requestCode) {
+            pickRequest -> importSoundFont(uri)
+            midiRequest -> importMidi(uri)
+        }
     }
 
     private fun importSoundFont(uri: Uri) {

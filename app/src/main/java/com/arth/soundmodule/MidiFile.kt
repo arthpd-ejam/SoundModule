@@ -1,0 +1,152 @@
+package com.arth.soundmodule
+
+/** One note of a tutorial song. hand: 0 = right, 1 = left. */
+class TutorialNote(
+    val key: Int,
+    val start: Double,
+    val end: Double,
+    val velocity: Int,
+    val hand: Int,
+) {
+    /** 0 = pending, 1 = hit / played, 2 = missed */
+    var state = 0
+}
+
+class TutorialSong(val title: String, val notes: List<TutorialNote>) {
+    val duration: Double = notes.maxOfOrNull { it.end } ?: 0.0
+    val minKey: Int = notes.minOfOrNull { it.key } ?: 60
+    val maxKey: Int = notes.maxOfOrNull { it.key } ?: 72
+    fun reset() = notes.forEach { it.state = 0 }
+}
+
+/** Minimal Standard MIDI File (.mid) reader: notes, tempo map, track names. */
+object MidiFile {
+
+    private class Reader(val b: ByteArray, var p: Int = 0) {
+        fun u8(): Int = b[p++].toInt() and 0xFF
+        fun u16(): Int = (u8() shl 8) or u8()
+        fun u32(): Int = (u16() shl 16) or u16()
+        fun vlq(): Int {
+            var v = 0
+            repeat(4) {
+                val c = u8()
+                v = (v shl 7) or (c and 0x7F)
+                if (c and 0x80 == 0) return v
+            }
+            return v
+        }
+        fun str(n: Int): String = String(b, p, n, Charsets.ISO_8859_1).also { p += n }
+    }
+
+    private class RawNote(val track: Int, val key: Int, val vel: Int, val startTick: Long, var endTick: Long)
+
+    fun parse(bytes: ByteArray, title: String): TutorialSong {
+        val r = Reader(bytes)
+        require(bytes.size > 14 && r.str(4) == "MThd") { "Not a MIDI file" }
+        val headerLen = r.u32()
+        r.u16() // format
+        val trackCount = r.u16()
+        val division = r.u16()
+        r.p = 8 + headerLen
+        val ppq = if (division and 0x8000 != 0) 480 else division.coerceAtLeast(1)
+
+        val tempos = mutableListOf(0L to 500_000)
+        val names = mutableMapOf<Int, String>()
+        val raw = mutableListOf<RawNote>()
+
+        var t = 0
+        while (t < trackCount && r.p + 8 <= bytes.size) {
+            val id = r.str(4)
+            val len = r.u32()
+            val end = minOf(bytes.size, r.p + len)
+            if (id != "MTrk") { r.p = end; continue }
+            val track = t++
+            var tick = 0L
+            var running = 0
+            val open = HashMap<Int, ArrayDeque<RawNote>>()
+            try {
+                while (r.p < end) {
+                    tick += r.vlq()
+                    var st = r.u8()
+                    if (st < 0x80) { r.p--; st = running } else if (st < 0xF0) running = st
+                    when {
+                        st == 0xFF -> {
+                            val type = r.u8()
+                            val l = r.vlq()
+                            when {
+                                type == 0x51 && l == 3 -> tempos.add(tick to ((r.u8() shl 16) or (r.u8() shl 8) or r.u8()))
+                                type == 0x03 && l > 0 -> names[track] = r.str(l)
+                                else -> r.p += l
+                            }
+                        }
+                        st == 0xF0 || st == 0xF7 -> r.p += r.vlq()
+                        st >= 0x80 -> {
+                            val type = st and 0xF0
+                            val ch = st and 0x0F
+                            val d1 = r.u8()
+                            val d2 = if (type == 0xC0 || type == 0xD0) 0 else r.u8()
+                            if (ch == 9) continue // drums
+                            val id2 = (ch shl 7) or d1
+                            if (type == 0x90 && d2 > 0) {
+                                val n = RawNote(track, d1, d2, tick, -1)
+                                open.getOrPut(id2) { ArrayDeque() }.addLast(n)
+                                raw.add(n)
+                            } else if (type == 0x80 || type == 0x90) {
+                                open[id2]?.removeFirstOrNull()?.endTick = tick
+                            }
+                        }
+                        else -> break // corrupt
+                    }
+                }
+            } catch (_: IndexOutOfBoundsException) { /* truncated track: keep what we have */ }
+            open.values.forEach { q -> q.forEach { it.endTick = tick } }
+            r.p = end
+        }
+
+        // Tempo map → seconds
+        val sorted = tempos.sortedBy { it.first }
+        val segTick = LongArray(sorted.size)
+        val segSec = DoubleArray(sorted.size)
+        val segTempo = IntArray(sorted.size)
+        for (i in sorted.indices) {
+            segTick[i] = sorted[i].first
+            segTempo[i] = sorted[i].second
+            segSec[i] = if (i == 0) 0.0
+                else segSec[i - 1] + (segTick[i] - segTick[i - 1]) * segTempo[i - 1] / 1e6 / ppq
+        }
+        fun secs(tick: Long): Double {
+            var i = segTick.size - 1
+            while (i > 0 && segTick[i] > tick) i--
+            return segSec[i] + (tick - segTick[i]) * segTempo[i] / 1e6 / ppq
+        }
+
+        val hands = assignHands(raw, names)
+        val notes = raw.filter { it.endTick >= it.startTick }.map { n ->
+            val s = secs(n.startTick)
+            val e = maxOf(secs(n.endTick), s + 0.05)
+            TutorialNote(n.key, s, e, n.vel, hands(n))
+        }.sortedWith(compareBy({ it.start }, { it.key }))
+        return TutorialSong(title, notes)
+    }
+
+    /** Decides which hand plays each note: by track name, else by track order, else by pitch. */
+    private fun assignHands(raw: List<RawNote>, names: Map<Int, String>): (RawNote) -> Int {
+        val tracks = raw.map { it.track }.distinct().sorted()
+        val byName = HashMap<Int, Int>()
+        for (tr in tracks) {
+            val n = names[tr]?.lowercase() ?: continue
+            when {
+                "left" in n || Regex("\\blh\\b").containsMatchIn(n) || "bass" in n -> byName[tr] = 1
+                "right" in n || Regex("\\brh\\b").containsMatchIn(n) || "melody" in n -> byName[tr] = 0
+            }
+        }
+        if (byName.size == tracks.size && tracks.isNotEmpty()) return { byName[it.track] ?: 0 }
+        if (tracks.size == 2) {
+            // Higher-pitched track is the right hand.
+            val avg = tracks.associateWith { tr -> raw.filter { it.track == tr }.map { it.key }.average() }
+            val right = tracks.maxByOrNull { avg[it] ?: 0.0 }
+            return { if (it.track == right) 0 else 1 }
+        }
+        return { if (it.key < 60) 1 else 0 }
+    }
+}
