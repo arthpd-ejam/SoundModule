@@ -28,6 +28,12 @@
             android:text="Bluetooth" />
     </LinearLayout>
 
+    <CheckBox
+        android:id="@+id/cbUsbDirect"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="USB direct (try this if USB keys make no sound)" />
+
     <TextView
         android:id="@+id/tvLast"
         android:layout_width="match_parent"

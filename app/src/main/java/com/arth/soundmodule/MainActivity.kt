@@ -34,6 +34,7 @@ import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ListView
 import android.widget.SeekBar
@@ -96,17 +97,49 @@ class MainActivity : Activity() {
         val parser = MidiParser { status, d1, d2 -> handleMidi(status, d1, d2) }
         return object : MidiReceiver() {
             override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
-                val sb = StringBuilder()
-                for (i in offset until offset + min(count, 6)) sb.append("%02X ".format(msg[i].toInt() and 0xFF))
-                val isClock = count > 0 && (msg[offset].toInt() and 0xFF) >= 0xF8
-                if (!isClock) {
-                    midiCount.incrementAndGet()
-                    lastRaw = sb.toString().trim()
-                    postMonitor()
-                }
+                recordRaw(msg, offset, count)
                 parser.feed(msg, offset, count)
             }
         }
+    }
+
+    /** Feeds the on-screen MIDI monitor (ignores clock/active-sensing bytes). */
+    private fun recordRaw(msg: ByteArray, offset: Int, count: Int) {
+        if (count <= 0 || (msg[offset].toInt() and 0xFF) >= 0xF8) return
+        val sb = StringBuilder()
+        for (i in offset until offset + min(count, 8)) sb.append("%02X ".format(msg[i].toInt() and 0xFF))
+        midiCount.incrementAndGet()
+        lastRaw = sb.toString().trim()
+        postMonitor()
+    }
+
+    // ---------------------------------------------------------------- USB direct mode
+
+    private var usbDirect: UsbDirect? = null
+    private var usbDirectOn = false
+    private var usbDirectStatus: String? = null
+
+    private fun setUsbDirect(on: Boolean) {
+        usbDirectOn = on
+        prefs.edit().putBoolean("usbDirect", on).apply()
+        if (on) {
+            // Release Android's MIDI connection to USB devices so we can take them over.
+            val usbIds = openMidi.filter { it.value.device.info.type == MidiDeviceInfo.TYPE_USB }.keys.toList()
+            usbIds.forEach { id -> openMidi.remove(id)?.let { close(it) } }
+            val u = usbDirect ?: UsbDirect(
+                this,
+                onMidi = { st, d1, d2 -> handleMidi(st, d1, d2) },
+                onRaw = { b, n -> recordRaw(b, 0, n) },
+                onStatus = { msg -> usbDirectStatus = msg; updateKeyboardStatus(null) },
+            ).also { usbDirect = it }
+            usbDirectStatus = "starting…"
+            u.enable()
+        } else {
+            usbDirect?.disable()
+            usbDirectStatus = null
+            connectAll()
+        }
+        updateKeyboardStatus(null)
     }
 
     private fun postMonitor() {
@@ -149,6 +182,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopBleScan()
+        usbDirect?.disable()
         closeMidi()
         NativeEngine.allNotesOff()
         NativeEngine.stop()
@@ -173,7 +207,13 @@ class MainActivity : Activity() {
                 connectAll()
             }
         }, main)
+        usbDirectOn = prefs.getBoolean("usbDirect", false)
+        findViewById<CheckBox>(R.id.cbUsbDirect).apply {
+            isChecked = usbDirectOn
+            setOnCheckedChangeListener { _, checked -> setUsbDirect(checked) }
+        }
         connectAll()
+        if (usbDirectOn) setUsbDirect(true)
         autoConnectBluetooth()
     }
 
@@ -191,6 +231,8 @@ class MainActivity : Activity() {
             if (info.outputPortCount == 0 || info.id in openMidi || info.id in opening) continue
             // Bluetooth keyboards are connected explicitly via the Bluetooth button.
             if (info.type == MidiDeviceInfo.TYPE_BLUETOOTH) continue
+            // In USB direct mode the app reads USB keyboards itself.
+            if (usbDirectOn && info.type == MidiDeviceInfo.TYPE_USB) continue
             opening.add(info.id)
             val name = deviceName(info)
             mm.openDevice(info, { device ->
@@ -358,6 +400,15 @@ class MainActivity : Activity() {
 
     private fun updateKeyboardStatus(problem: String?) {
         val names = openMidi.values.map { "${it.name} (${it.ports.size} port${if (it.ports.size == 1) "" else "s"})" }
+        if (usbDirectOn) {
+            val extra = when {
+                problem != null -> "\n$problem"
+                names.isNotEmpty() -> "\nAlso: ${names.joinToString(", ")} ✓"
+                else -> ""
+            }
+            tvKeyboard.text = "USB direct: ${usbDirectStatus ?: "…"}$extra"
+            return
+        }
         tvKeyboard.text = when {
             problem != null -> "Keyboard: $problem"
             names.isNotEmpty() -> "Keyboard: ${names.joinToString(", ")} ✓"
