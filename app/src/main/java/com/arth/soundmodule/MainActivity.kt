@@ -1206,7 +1206,7 @@ class MainActivity : Activity() {
         tvAudio.text = NativeEngine.audioInfo()
         pendingSong?.takeIf { it.fontKey == entry.key }?.let { selectSongSound(it) }
         pendingSong = null
-        if (LEARN_ONLY && entry.key == builtInKey) applyLearnSound()
+        if (LEARN_ONLY) applyLearnSound()
     }
 
     private fun pickSoundFont() {
