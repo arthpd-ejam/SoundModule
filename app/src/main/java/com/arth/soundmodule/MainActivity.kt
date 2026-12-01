@@ -157,6 +157,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         val content = layoutInflater.inflate(R.layout.activity_main, null)
         tutorial = TutorialView(this, tutorialHost).apply { visibility = View.GONE }
         setContentView(android.widget.FrameLayout(this).apply {
@@ -164,7 +165,6 @@ class MainActivity : Activity() {
             addView(tutorial)
         })
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
 
         tvKeyboard = findViewById(R.id.tvKeyboard)
         tvLast = findViewById(R.id.tvLast)
@@ -757,6 +757,8 @@ class MainActivity : Activity() {
             NativeEngine.noteOff((key + transpose).coerceIn(0, 127))
         override fun tutorialClose() = closeTutorial()
         override fun tutorialChooseSong() = chooseTutorialSong()
+        override fun tutorialFx(kind: Int) = NativeEngine.playFx(kind)
+        override fun tutorialPrefs(): SharedPreferences = prefs
     }
 
     private fun midiDir(): File = File(filesDir, "midi").apply { mkdirs() }
@@ -804,11 +806,15 @@ class MainActivity : Activity() {
         if (hasFocus && tutorialOpen) setFullScreen(true)
     }
 
-    private fun demoNames(): List<String> =
-        (assets.list("demos") ?: emptyArray()).filter { it.lowercase().endsWith(".mid") }.sorted()
+    private val levels = listOf("easy" to "🟢 Easy", "medium" to "🟡 Medium", "hard" to "🔴 Hard")
+
+    /** Built-in lessons as (level, path inside assets/demos). */
+    private fun demoNames(): List<Pair<String, String>> = levels.flatMap { (lvl, _) ->
+        (assets.list("demos/$lvl") ?: emptyArray()).filter { it.lowercase().endsWith(".mid") }.sorted().map { lvl to "$lvl/$it" }
+    }
 
     private fun titleOf(fileName: String) =
-        fileName.substringBeforeLast('.').replace(Regex("^\\d+ - "), "")
+        fileName.substringAfterLast('/').substringBeforeLast('.').replace(Regex("^\\d+ - "), "")
 
     /** key is "demo:<file>" or "file:<file>". Returns false if it couldn't be loaded. */
     private fun loadTutorialSong(key: String): Boolean {
@@ -834,10 +840,13 @@ class MainActivity : Activity() {
     private fun chooseTutorialSong() {
         val keys = mutableListOf<String>()
         val labels = mutableListOf<String>()
-        demoNames().forEach { keys.add("demo:$it"); labels.add("Demo: ${titleOf(it)}") }
+        demoNames().forEach { (lvl, path) ->
+            keys.add("demo:$path")
+            labels.add("${levels.first { it.first == lvl }.second}  ·  ${titleOf(path)}")
+        }
         midiDir().listFiles()?.filter { it.isFile && it.name.lowercase().let { n -> n.endsWith(".mid") || n.endsWith(".midi") } }
             ?.sortedBy { it.name.lowercase() }
-            ?.forEach { keys.add("file:${it.name}"); labels.add(titleOf(it.name)) }
+            ?.forEach { keys.add("file:${it.name}"); labels.add("📁 My file  ·  ${titleOf(it.name)}") }
         keys.add("open")
         labels.add("+ Open a MIDI file…")
         AlertDialog.Builder(this)

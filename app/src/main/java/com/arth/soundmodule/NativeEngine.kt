@@ -25,4 +25,7 @@ object NativeEngine {
     external fun pitchBend(value14bit: Int)
     external fun setVolume(volume: Float)
     external fun allNotesOff()
+
+    /** UI feedback sounds: 1 = correct, 2 = wrong, 3 = combo. */
+    external fun playFx(kind: Int)
 }

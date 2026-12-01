@@ -1,13 +1,19 @@
-"""Generates the demo MIDI files in app/src/main/assets/demos.
+"""Generates the built-in lesson library in app/src/main/assets/demos/<level>/.
 
-Public-domain melodies, simple two-hand arrangements:
-track 1 = "Right Hand", track 2 = "Left Hand". Run: python3 tools/make_demos.py
+All melodies are public domain (traditional, or composers who died more than
+100 years ago). The two-hand arrangements are our own, written for this app.
+Track 1 = "Right Hand", track 2 = "Left Hand".
+
+Run:  python3 tools/make_demos.py
 """
 import os
+import shutil
 import struct
 
 PPQ = 480
-OUT = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "assets", "demos")
+ROOT = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "assets", "demos")
+
+# ---------------------------------------------------------------- MIDI writing
 
 
 def vlq(n):
@@ -29,7 +35,7 @@ def track(name, notes, tempo=None):
     ev.append((0, 0, b"\xff\x03" + vlq(len(nb)) + nb))
     for start, length, key, vel in notes:
         on = round(start * PPQ)
-        off = round((start + length) * PPQ) - 10
+        off = max(on + 20, round((start + length) * PPQ) - 10)
         ev.append((on, 2, bytes([0x90, key, vel])))
         ev.append((off, 1, bytes([0x80, key, 0])))
     ev.sort(key=lambda e: (e[0], e[1]))
@@ -41,65 +47,211 @@ def track(name, notes, tempo=None):
     return b"MTrk" + struct.pack(">I", len(data)) + data
 
 
-def write(fname, tempo, rh, lh):
+def write(level, title, tempo, rh, lh):
+    os.makedirs(os.path.join(ROOT, level), exist_ok=True)
     tracks = [track("Right Hand", rh, tempo), track("Left Hand", lh)]
     head = b"MThd" + struct.pack(">IHHH", 6, 1, len(tracks), PPQ)
-    with open(os.path.join(OUT, fname), "wb") as f:
+    with open(os.path.join(ROOT, level, title + ".mid"), "wb") as f:
         f.write(head + b"".join(tracks))
 
 
 def seq(items, start=0.0, vel=80):
-    """items: list of (key or None for rest, beats)."""
+    """items: (key, beats) | (None, beats) for a rest | ((k1, k2, ...), beats) for a chord."""
     out, t = [], start
     for key, beats in items:
-        if key is not None:
+        if key is None:
+            pass
+        elif isinstance(key, tuple):
+            for k in key:
+                out.append((t, beats, k, vel))
+        else:
             out.append((t, beats, key, vel))
         t += beats
     return out
 
 
-C3, D3, E3, F3, G3, A3 = 48, 50, 52, 53, 55, 57
-G2 = 43
-C4, D4, E4, F4, G4, A4, B4 = 60, 62, 64, 65, 67, 69, 71
+# ---------------------------------------------------------------- note names
+_names = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4, "F": 5, "F#": 6, "Gb": 6,
+          "G": 7, "G#": 8, "Ab": 8, "A": 9, "A#": 10, "Bb": 10, "B": 11}
 
-# ---- Twinkle Twinkle Little Star (4/4) ----
-phrase_a = [(C4, 1), (C4, 1), (G4, 1), (G4, 1), (A4, 1), (A4, 1), (G4, 2),
-            (F4, 1), (F4, 1), (E4, 1), (E4, 1), (D4, 1), (D4, 1), (C4, 2)]
-phrase_b = [(G4, 1), (G4, 1), (F4, 1), (F4, 1), (E4, 1), (E4, 1), (D4, 2)] * 2
-rh = seq(phrase_a + phrase_b + phrase_a)
-lh_a = [(C3, 4), (F3, 2), (C3, 2), (F3, 2), (C3, 2), (G3, 2), (C3, 2)]
-lh_b = [(C3, 2), (F3, 2), (C3, 2), (G2, 2)] * 2
-lh = seq(lh_a + lh_b + lh_a, vel=60)
-write("1 - Twinkle Twinkle Little Star.mid", 90, rh, lh)
 
-# ---- Ode to Joy (Beethoven, 4/4) ----
-line1 = [(E4, 1), (E4, 1), (F4, 1), (G4, 1), (G4, 1), (F4, 1), (E4, 1), (D4, 1),
-         (C4, 1), (C4, 1), (D4, 1), (E4, 1)]
-end1 = [(E4, 1.5), (D4, 0.5), (D4, 2)]
-end2 = [(D4, 1.5), (C4, 0.5), (C4, 2)]
-rh = seq(line1 + end1 + line1 + end2)
-lh = seq([(C3, 4), (G2, 4), (C3, 4), (G2, 4),
-          (C3, 4), (G2, 4), (C3, 4), (G2, 2), (C3, 2)], vel=60)
-write("2 - Ode to Joy.mid", 100, rh, lh)
+def n(name):
+    """'C4' -> 60, 'F#5' -> 78"""
+    pitch, octave = name[:-1], int(name[-1])
+    return 12 * (octave + 1) + _names[pitch]
 
-# ---- Fur Elise, opening (Beethoven, 3/8) ----
-E5, Ds5, D5, C5, B4_, A4_, Gs4 = 76, 75, 74, 72, 71, 69, 68
-A2, E2, Gs3 = 45, 40, 56
-s = 0.5  # one sixteenth note = half a beat (beat = eighth note here)
-rh_items = [(E5, s), (Ds5, s),                                   # pickup
-            (E5, s), (Ds5, s), (E5, s), (B4_, s), (D5, s), (C5, s),   # m1
-            (A4_, 2 * s), (None, s), (C4, s), (E4, s), (A4_, s),      # m2
-            (B4_, 2 * s), (None, s), (E4, s), (Gs4, s), (B4_, s),     # m3
-            (C5, 2 * s), (None, s), (E4, s), (E5, s), (Ds5, s),       # m4
-            (E5, s), (Ds5, s), (E5, s), (B4_, s), (D5, s), (C5, s),   # m5
-            (A4_, 2 * s), (None, s), (C4, s), (E4, s), (A4_, s),      # m6
-            (B4_, 2 * s), (None, s), (E4, s), (C5, s), (B4_, s),      # m7
-            (A4_, 6 * s)]                                             # m8
-rh = seq(rh_items)
-m = 2 * s + 6 * s  # start of m2 (after pickup + m1)
-arp_a = [(A2, s), (E3, s), (A3, s), (None, 3 * s)]
-arp_e = [(E2, s), (E3, s), (Gs3, s), (None, 3 * s)]
-lh = seq(arp_a + arp_e + arp_a + [(None, 6 * s)] + arp_a + arp_e + [(A2, s), (E3, s), (A3, 4 * s)],
-         start=m, vel=60)
-write("3 - Fur Elise (opening).mid", 70, rh, lh)
-print("ok", sorted(os.listdir(OUT)))
+
+def notes(spec):
+    """'C4:1 D4:0.5 -:1 (C3,E3,G3):2'  ->  seq items"""
+    items = []
+    for tok in spec.split():
+        k, beats = tok.rsplit(":", 1)
+        b = float(beats)
+        if k == "-":
+            items.append((None, b))
+        elif k.startswith("("):
+            items.append((tuple(n(x) for x in k[1:-1].split(",")), b))
+        else:
+            items.append((n(k), b))
+    return items
+
+
+def S(spec, start=0.0, vel=80):
+    return seq(notes(spec), start, vel)
+
+
+# ================================================================ EASY
+
+def twinkle():
+    a = "C4:1 C4:1 G4:1 G4:1 A4:1 A4:1 G4:2 F4:1 F4:1 E4:1 E4:1 D4:1 D4:1 C4:2 "
+    b = "G4:1 G4:1 F4:1 F4:1 E4:1 E4:1 D4:2 " * 2
+    lh_a = "C3:4 F3:2 C3:2 F3:2 C3:2 G3:2 C3:2 "
+    lh_b = "C3:2 F3:2 C3:2 G2:2 " * 2
+    write("easy", "Twinkle Twinkle Little Star", 90, S(a + b + a), S(lh_a + lh_b + lh_a, vel=60))
+
+
+def mary():
+    rh = ("E4:1 D4:1 C4:1 D4:1 E4:1 E4:1 E4:2 D4:1 D4:1 D4:2 E4:1 G4:1 G4:2 "
+          "E4:1 D4:1 C4:1 D4:1 E4:1 E4:1 E4:1 E4:1 D4:1 D4:1 E4:1 D4:1 C4:4")
+    lh = "C3:4 C3:4 G2:4 C3:4 C3:4 C3:4 G2:4 C3:4"
+    write("easy", "Mary Had a Little Lamb", 100, S(rh), S(lh, vel=60))
+
+
+def frere_jacques():
+    rh = ("C4:1 D4:1 E4:1 C4:1 " * 2 + "E4:1 F4:1 G4:2 " * 2 +
+          "G4:0.5 A4:0.5 G4:0.5 F4:0.5 E4:1 C4:1 " * 2 + "C4:1 G3:1 C4:2 " * 2)
+    lh = "C3:4 " * 8
+    write("easy", "Frere Jacques", 100, S(rh), S(lh, vel=55))
+
+
+def row_row():
+    # 6/8 written in quarter-note beats: one bar = 3 beats
+    rh = ("C4:1.5 C4:1.5 C4:1 D4:0.5 E4:1.5 E4:1 D4:0.5 E4:1 F4:0.5 G4:3 "
+          "C5:0.5 C5:0.5 C5:0.5 G4:0.5 G4:0.5 G4:0.5 E4:0.5 E4:0.5 E4:0.5 C4:0.5 C4:0.5 C4:0.5 "
+          "G4:1 F4:0.5 E4:1 D4:0.5 C4:3")
+    lh = "C3:3 C3:3 C3:3 C3:3 C3:3 C3:3 G2:3 C3:3"
+    write("easy", "Row Row Row Your Boat", 80, S(rh), S(lh, vel=55))
+
+
+def jingle_bells():
+    line_a = "E4:1 E4:1 E4:2 E4:1 E4:1 E4:2 E4:1 G4:1 C4:1.5 D4:0.5 E4:4 F4:1 F4:1 F4:1.5 F4:0.5 F4:1 E4:1 E4:1 E4:0.5 E4:0.5 "
+    end1 = "E4:1 D4:1 D4:1 E4:1 D4:2 G4:2 "
+    end2 = "G4:1 G4:1 F4:1 D4:1 C4:4"
+    rh = line_a + end1 + line_a + end2
+    lh = ("C3:4 C3:4 C3:4 C3:4 F3:4 C3:4 G2:4 G2:4 "
+          "C3:4 C3:4 C3:4 C3:4 F3:4 C3:4 G2:4 C3:4")
+    write("easy", "Jingle Bells", 120, S(rh), S(lh, vel=60))
+
+
+def ode_to_joy():
+    line = "E4:1 E4:1 F4:1 G4:1 G4:1 F4:1 E4:1 D4:1 C4:1 C4:1 D4:1 E4:1 "
+    rh = line + "E4:1.5 D4:0.5 D4:2 " + line + "D4:1.5 C4:0.5 C4:2"
+    lh = "C3:4 G2:4 C3:4 G2:4 C3:4 G2:4 C3:4 G2:2 C3:2"
+    write("easy", "Ode to Joy (Beethoven)", 100, S(rh), S(lh, vel=60))
+
+
+# ================================================================ MEDIUM
+
+def fur_elise_opening():
+    s = 0.5
+    rh = notes("E5:.5 D#5:.5 "
+               "E5:.5 D#5:.5 E5:.5 B4:.5 D5:.5 C5:.5 "
+               "A4:1 -:.5 C4:.5 E4:.5 A4:.5 "
+               "B4:1 -:.5 E4:.5 G#4:.5 B4:.5 "
+               "C5:1 -:.5 E4:.5 E5:.5 D#5:.5 "
+               "E5:.5 D#5:.5 E5:.5 B4:.5 D5:.5 C5:.5 "
+               "A4:1 -:.5 C4:.5 E4:.5 A4:.5 "
+               "B4:1 -:.5 E4:.5 C5:.5 B4:.5 "
+               "A4:3")
+    arp_a = "A2:.5 E3:.5 A3:.5 -:1.5 "
+    arp_e = "E2:.5 E3:.5 G#3:.5 -:1.5 "
+    lh = S(arp_a + arp_e + arp_a + "-:3 " + arp_a + arp_e + "A2:.5 E3:.5 A3:2", start=2 * s + 6 * s, vel=60)
+    write("medium", "Fur Elise - opening (Beethoven)", 70, seq(rh), lh)
+
+
+def minuet_in_g():
+    a = ("D5:1 G4:.5 A4:.5 B4:.5 C5:.5 D5:1 G4:1 G4:1 "
+         "E5:1 C5:.5 D5:.5 E5:.5 F#5:.5 G5:1 G4:1 G4:1 "
+         "C5:1 D5:.5 C5:.5 B4:.5 A4:.5 B4:1 C5:.5 B4:.5 A4:.5 G4:.5 ")
+    rh = a + "F#4:1 G4:.5 A4:.5 B4:.5 G4:.5 A4:3 " + a + "A4:1 B4:.5 A4:.5 G4:.5 F#4:.5 G4:3"
+    lh_a = "(G3,B3):2 A3:1 B3:3 C4:3 B3:3 A3:3 G3:3 "
+    lh = lh_a + "D4:1 B3:1 G3:1 D3:3 " + lh_a + "C4:1 D4:1 D3:1 G2:3"
+    write("medium", "Minuet in G (Petzold)", 110, S(rh), S(lh, vel=60))
+
+
+def canon_in_d():
+    bass = "D3:2 A2:2 B2:2 F#2:2 G2:2 D2:2 G2:2 A2:2 "
+    v1 = "F#5:2 E5:2 D5:2 C#5:2 B4:2 A4:2 B4:2 C#5:2 "
+    v2 = "D5:2 C#5:2 B4:2 A4:2 G4:2 F#4:2 G4:2 E4:2 "
+    end = "F#4:8"
+    rh = v1 + v2 + v1 + end
+    lh = bass * 3 + "D3:8"
+    write("medium", "Canon in D - theme (Pachelbel)", 70, S(rh), S(lh, vel=60))
+
+
+def greensleeves():
+    a = ("A4:1 C5:2 D5:1 E5:1.5 F5:.5 E5:1 D5:2 B4:1 G4:1.5 A4:.5 B4:1 "
+         "C5:2 A4:1 A4:1.5 G#4:.5 A4:1 B4:2 G#4:1 E4:2 ")
+    b = ("A4:1 C5:2 D5:1 E5:1.5 F5:.5 E5:1 D5:2 B4:1 G4:1.5 A4:.5 B4:1 "
+         "C5:1.5 B4:.5 A4:1 G#4:1.5 F#4:.5 G#4:1 A4:3")
+    rh = a + b
+    lh = ("-:1 A2:3 C3:3 G2:3 E2:3 A2:3 E2:3 E2:3 E2:2 "
+          "-:1 A2:3 C3:3 G2:3 E2:3 A2:1.5 E2:1.5 E2:3 A2:3")
+    write("medium", "Greensleeves (Traditional)", 100, S(rh), S(lh, vel=60))
+
+
+# ================================================================ HARD
+
+def bach_prelude_c():
+    """Bach, Prelude in C major BWV 846, bars 1-11 plus a closing chord.
+    Each bar: two bass notes (held), then the upper three notes broken, played twice."""
+    bars = [
+        ("C3", "E3", "G3", "C4", "E4"),
+        ("C3", "D3", "A3", "D4", "F4"),
+        ("B2", "D3", "G3", "D4", "F4"),
+        ("C3", "E3", "G3", "C4", "E4"),
+        ("C3", "E3", "A3", "E4", "A4"),
+        ("C3", "D3", "F#3", "A3", "D4"),
+        ("B2", "D3", "G3", "D4", "G4"),
+        ("B2", "C3", "E3", "G3", "C4"),
+        ("A2", "C3", "E3", "G3", "C4"),
+        ("D2", "A2", "D3", "F#3", "C4"),
+        ("G2", "B2", "D3", "G3", "B3"),
+    ]
+    rh, lh = [], []
+    t = 0.0
+    q = 0.25  # sixteenth note
+    for bar in bars:
+        b1, b2, u1, u2, u3 = (n(x) for x in bar)
+        for half in range(2):
+            h = t + half * 2
+            lh.append((h, 2, b1, 60))
+            lh.append((h + q, 2 - q, b2, 55))
+            for i, k in enumerate([u1, u2, u3, u1, u2, u3]):
+                rh.append((h + (2 + i) * q, q, k, 75))
+        t += 4
+    lh += [(t, 4, n("C2"), 60), (t, 4, n("C3"), 60)]
+    rh += [(t, 4, k, 70) for k in (n("E3"), n("G3"), n("C4"), n("E4"))]
+    write("hard", "Prelude in C - bars 1-11 (Bach)", 72, rh, lh)
+
+
+def ode_to_joy_chords():
+    """Ode to Joy with block chords and a walking left hand."""
+    line = "E4:1 E4:1 F4:1 G4:1 G4:1 F4:1 E4:1 D4:1 C4:1 C4:1 D4:1 E4:1 "
+    mid = "D4:1 D4:1 E4:1 C4:1 D4:1 E4:.5 F4:.5 E4:1 C4:1 D4:1 E4:.5 F4:.5 E4:1 D4:1 C4:1 D4:1 G3:2 "
+    rh = line + "E4:1.5 D4:.5 D4:2 " + line + "D4:1.5 C4:.5 C4:2 " + mid + line + "D4:1.5 C4:.5 C4:2"
+    c = "(C3,G3):1 E3:1 (C3,G3):1 E3:1 "
+    g = "(G2,F3):1 B2:1 (G2,F3):1 B2:1 "
+    lh = (c + g + c + g) * 2 + g + g + g + "(G2,B2,D3):4 " + c + g + c + "G2:2 C3:2"
+    write("hard", "Ode to Joy - full with chords (Beethoven)", 112, S(rh), S(lh, vel=60))
+
+
+if __name__ == "__main__":
+    if os.path.isdir(ROOT):
+        shutil.rmtree(ROOT)
+    for fn in [twinkle, mary, frere_jacques, row_row, jingle_bells, ode_to_joy,
+               fur_elise_opening, minuet_in_g, canon_in_d, greensleeves,
+               bach_prelude_c, ode_to_joy_chords]:
+        fn()
+    for level in ("easy", "medium", "hard"):
+        print(level, sorted(os.listdir(os.path.join(ROOT, level))))

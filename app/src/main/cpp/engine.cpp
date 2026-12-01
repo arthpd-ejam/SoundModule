@@ -14,6 +14,7 @@
 #include <oboe/Oboe.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -32,13 +33,19 @@ namespace {
 constexpr int kChannel = 0;
 constexpr int kMaxVoices = 128;
 
-enum class EvType { NoteOn, NoteOff, Control, PitchBend, SetPreset, SetVolume, AllOff };
+enum class EvType { NoteOn, NoteOff, Control, PitchBend, SetPreset, SetVolume, AllOff, Fx };
 
 struct Event {
     EvType type;
     int a;
     int b;
     float f;
+};
+
+/** Tiny built-in sound effects (UI feedback), mixed on top of the synth. */
+struct FxVoice {
+    float freq = 0, freqEnd = 0, phase = 0, amp = 0, t = 0, dur = 0;
+    bool active = false;
 };
 
 struct PresetInfo {
@@ -133,6 +140,7 @@ public:
         for (const Event& e : pending) apply(e);
         pending.clear();
         tsf_render_float(synth, out, numFrames, 0);
+        renderFx(out, numFrames);
         return oboe::DataCallbackResult::Continue;
     }
 
@@ -205,10 +213,58 @@ private:
             case EvType::SetVolume:
                 tsf_set_volume(synth, e.f);
                 break;
+            case EvType::Fx:
+                startFx(e.a);
+                break;
             case EvType::AllOff:
                 tsf_channel_set_sustain(synth, kChannel, 0);
                 tsf_channel_sounds_off_all(synth, kChannel);
                 break;
+        }
+    }
+
+    // ---- UI sound effects ----
+    FxVoice fx[8];
+
+    void addFxVoice(float f0, float f1, float amp, float dur, float delay = 0.0f) {
+        for (FxVoice& v : fx) {
+            if (v.active) continue;
+            v.freq = f0; v.freqEnd = f1; v.amp = amp; v.dur = dur; v.t = -delay; v.phase = 0; v.active = true;
+            return;
+        }
+    }
+
+    // 1 = correct ("perfect"), 2 = wrong ("oops"), 3 = combo sparkle
+    void startFx(int kind) {
+        switch (kind) {
+            case 1: addFxVoice(2093.0f, 2093.0f, 0.05f, 0.09f); break;                   // soft high tick (C7)
+            case 2: addFxVoice(220.0f, 150.0f, 0.10f, 0.18f); break;                      // soft low "bonk"
+            case 3: addFxVoice(1567.98f, 1567.98f, 0.05f, 0.15f);                          // G6
+                    addFxVoice(2093.0f, 2093.0f, 0.05f, 0.18f, 0.07f);                     // C7
+                    addFxVoice(2637.0f, 2637.0f, 0.05f, 0.25f, 0.14f); break;              // E7
+            default: break;
+        }
+    }
+
+    void renderFx(float* out, int frames) {
+        const float rate = static_cast<float>(currentRate.load());
+        const float dt = 1.0f / rate;
+        for (FxVoice& v : fx) {
+            if (!v.active) continue;
+            for (int i = 0; i < frames; i++) {
+                v.t += dt;
+                if (v.t < 0) continue;
+                if (v.t >= v.dur) { v.active = false; break; }
+                float x = v.t / v.dur;
+                float f = v.freq + (v.freqEnd - v.freq) * x;
+                // fast attack, exponential-ish decay
+                float env = (v.t < 0.004f ? v.t / 0.004f : 1.0f) * (1.0f - x) * (1.0f - x);
+                v.phase += 2.0f * 3.14159265f * f * dt;
+                if (v.phase > 6.2831853f) v.phase -= 6.2831853f;
+                float sample = sinf(v.phase) * v.amp * env;
+                out[2 * i] += sample;
+                out[2 * i + 1] += sample;
+            }
         }
     }
 
@@ -313,6 +369,10 @@ JNIEXPORT void JNICALL FN(pitchBend)(JNIEnv*, jobject, jint value14bit) {
 
 JNIEXPORT void JNICALL FN(setVolume)(JNIEnv*, jobject, jfloat v) {
     engine().setVolume(v);
+}
+
+JNIEXPORT void JNICALL FN(playFx)(JNIEnv*, jobject, jint kind) {
+    engine().push({EvType::Fx, kind, 0, 0.0f});
 }
 
 JNIEXPORT void JNICALL FN(allNotesOff)(JNIEnv*, jobject) {

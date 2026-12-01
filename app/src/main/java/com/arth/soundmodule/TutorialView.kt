@@ -28,6 +28,8 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         fun tutorialNoteOff(key: Int)
         fun tutorialClose()
         fun tutorialChooseSong()
+        fun tutorialFx(kind: Int)
+        fun tutorialPrefs(): android.content.SharedPreferences
     }
 
     private enum class Mode(val label: String) { WAIT("Wait for me"), PLAY_ALONG("Play along"), WATCH("Watch") }
@@ -57,6 +59,8 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
     private val btnHands: Button
     private val btnSpeed: Button
     private val tvScore: TextView
+    private val btnFx: Button
+    private var fxOn = true
     private val notesView = NotesView(ctx)
 
     init {
@@ -90,6 +94,12 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             speedIdx = (speedIdx + 1) % speeds.size
             updateLabels()
         }
+        btnFx = button("") {
+            fxOn = !fxOn
+            host.tutorialPrefs().edit().putBoolean("fxSounds", fxOn).apply()
+            updateLabels()
+        }
+        fxOn = host.tutorialPrefs().getBoolean("fxSounds", true)
         tvScore = TextView(ctx).apply {
             setTextColor(Color.LTGRAY)
             textSize = 14f
@@ -132,9 +142,11 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             hits++
             combo++
             notesView.hit(key, combo)
+            if (fxOn) host.tutorialFx(if (combo >= 5 && combo % 5 == 0) 3 else 1)
         } else if (time > LEAD_IN || playing) {
             combo = 0
             notesView.wrong(key)
+            if (fxOn) host.tutorialFx(2)
         }
         if (!playing && mode == Mode.WAIT) play()
         updateLabels()
@@ -235,7 +247,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         if (mode == Mode.PLAY_ALONG) {
             for (n in s.notes) {
                 if (n.start > t - 0.2) break
-                if (n.state == 0 && isUserNote(n)) { n.state = 2; misses++; combo = 0; notesView.missed() }
+                if (n.state == 0 && isUserNote(n)) { n.state = 2; misses++; combo = 0; notesView.missed(); if (fxOn) host.tutorialFx(2) }
             }
         }
         time = t
@@ -251,6 +263,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         btnMode.text = mode.label
         btnHands.text = hands[handIdx]
         btnSpeed.text = "Speed ${(speeds[speedIdx] * 100).toInt()}%"
+        btnFx.text = if (fxOn) "🔔 Effects on" else "🔕 Effects off"
         val s = song
         tvScore.text = when {
             s == null -> "Pick a song to start"
