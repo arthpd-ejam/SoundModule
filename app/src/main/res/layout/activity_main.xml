@@ -22,6 +22,14 @@
         android:textSize="14sp" />
 
     <TextView
+        android:id="@+id/tvMidi"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="monospace"
+        android:text="MIDI in: 0 messages"
+        android:textSize="12sp" />
+
+    <TextView
         android:id="@+id/tvAudio"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

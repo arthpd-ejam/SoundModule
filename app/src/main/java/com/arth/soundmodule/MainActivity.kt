@@ -51,6 +51,7 @@ class MainActivity : Activity() {
     private lateinit var tvKeyboard: TextView
     private lateinit var tvLast: TextView
     private lateinit var tvAudio: TextView
+    private lateinit var tvMidi: TextView
     private lateinit var spFont: Spinner
     private lateinit var etSearch: EditText
     private lateinit var lvPresets: ListView
@@ -69,15 +70,41 @@ class MainActivity : Activity() {
 
     // MIDI
     private var midiManager: MidiManager? = null
-    private var openDevice: MidiDevice? = null
-    private var openPort: MidiOutputPort? = null
-    private var openDeviceId = -1
 
-    private val parser = MidiParser { status, d1, d2 -> handleMidi(status, d1, d2) }
-    private val receiver = object : MidiReceiver() {
-        override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
-            parser.feed(msg, offset, count)
+    /** One open keyboard (or other MIDI source) and all of its output ports. */
+    private class OpenMidi(val name: String, val device: MidiDevice, val ports: List<Pair<MidiOutputPort, MidiReceiver>>)
+    private val openMidi = mutableMapOf<Int, OpenMidi>()
+    private val opening = mutableSetOf<Int>()
+
+    // MIDI monitor (diagnostics)
+    private val midiCount = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var lastRaw = ""
+    @Volatile private var monitorPosted = false
+
+    private fun makeReceiver(): MidiReceiver {
+        val parser = MidiParser { status, d1, d2 -> handleMidi(status, d1, d2) }
+        return object : MidiReceiver() {
+            override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
+                val sb = StringBuilder()
+                for (i in offset until offset + min(count, 6)) sb.append("%02X ".format(msg[i].toInt() and 0xFF))
+                val isClock = count > 0 && (msg[offset].toInt() and 0xFF) >= 0xF8
+                if (!isClock) {
+                    midiCount.incrementAndGet()
+                    lastRaw = sb.toString().trim()
+                    postMonitor()
+                }
+                parser.feed(msg, offset, count)
+            }
         }
+    }
+
+    private fun postMonitor() {
+        if (monitorPosted) return
+        monitorPosted = true
+        main.postDelayed({
+            monitorPosted = false
+            tvMidi.text = "MIDI in: ${midiCount.get()} messages · last: $lastRaw"
+        }, 60)
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -91,6 +118,7 @@ class MainActivity : Activity() {
         tvKeyboard = findViewById(R.id.tvKeyboard)
         tvLast = findViewById(R.id.tvLast)
         tvAudio = findViewById(R.id.tvAudio)
+        tvMidi = findViewById(R.id.tvMidi)
         spFont = findViewById(R.id.spFont)
         etSearch = findViewById(R.id.etSearch)
         lvPresets = findViewById(R.id.lvPresets)
@@ -126,65 +154,79 @@ class MainActivity : Activity() {
         }
         midiManager = mm
         mm.registerDeviceCallback(object : MidiManager.DeviceCallback() {
-            override fun onDeviceAdded(device: MidiDeviceInfo) {
-                if (openDevice == null) tryOpen(device)
-            }
-
+            override fun onDeviceAdded(device: MidiDeviceInfo) = connectAll()
             override fun onDeviceRemoved(device: MidiDeviceInfo) {
-                if (device.id == openDeviceId) {
-                    closeMidi()
-                    NativeEngine.allNotesOff()
-                    tvKeyboard.text = "Keyboard: disconnected"
-                    connectFirstAvailable()
-                }
+                openMidi.remove(device.id)?.let { close(it) }
+                NativeEngine.allNotesOff()
+                connectAll()
             }
         }, main)
-        connectFirstAvailable()
+        connectAll()
     }
 
     @Suppress("DEPRECATION")
-    private fun connectFirstAvailable() {
-        val mm = midiManager ?: return
-        val devices: Collection<MidiDeviceInfo> =
-            if (Build.VERSION.SDK_INT >= 33) mm.getDevicesForTransport(MidiManager.TRANSPORT_MIDI_BYTE_STREAM)
-            else mm.devices.toList()
-        val candidate = devices.firstOrNull { it.outputPortCount > 0 }
-        if (candidate != null) tryOpen(candidate)
-        else tvKeyboard.text = "Keyboard: not connected (plug it in with an OTG adapter)"
+    private fun allDevices(): List<MidiDeviceInfo> {
+        val mm = midiManager ?: return emptyList()
+        return if (Build.VERSION.SDK_INT >= 33) mm.getDevicesForTransport(MidiManager.TRANSPORT_MIDI_BYTE_STREAM).toList()
+               else mm.devices.toList()
     }
 
-    private fun tryOpen(info: MidiDeviceInfo) {
-        if (info.outputPortCount == 0) return
+    /** Opens every MIDI source with at least one output port and listens on all its ports. */
+    private fun connectAll() {
         val mm = midiManager ?: return
-        val name = deviceName(info)
-        tvKeyboard.text = "Keyboard: connecting to $name…"
-        mm.openDevice(info, { device ->
-            if (device == null) {
-                tvKeyboard.text = "Keyboard: couldn't open $name"
-                return@openDevice
-            }
-            val portIndex = info.ports.firstOrNull { it.type == MidiDeviceInfo.PortInfo.TYPE_OUTPUT }?.portNumber ?: 0
-            val port = device.openOutputPort(portIndex)
-            if (port == null) {
-                device.close()
-                tvKeyboard.text = "Keyboard: $name is busy (close other music apps)"
-                return@openDevice
-            }
-            port.connect(receiver)
-            openDevice = device
-            openPort = port
-            openDeviceId = info.id
-            tvKeyboard.text = "Keyboard: $name ✓"
-        }, main)
+        for (info in allDevices()) {
+            if (info.outputPortCount == 0 || info.id in openMidi || info.id in opening) continue
+            opening.add(info.id)
+            val name = deviceName(info)
+            mm.openDevice(info, { device ->
+                opening.remove(info.id)
+                if (device == null) {
+                    updateKeyboardStatus("couldn't open $name")
+                    return@openDevice
+                }
+                val ports = info.ports
+                    .filter { it.type == MidiDeviceInfo.PortInfo.TYPE_OUTPUT }
+                    .mapNotNull { pi ->
+                        device.openOutputPort(pi.portNumber)?.let { port ->
+                            val r = makeReceiver()
+                            port.connect(r)
+                            port to r
+                        }
+                    }
+                if (ports.isEmpty()) {
+                    device.close()
+                    updateKeyboardStatus("$name is busy (close other music apps)")
+                    return@openDevice
+                }
+                openMidi[info.id] = OpenMidi(name, device, ports)
+                updateKeyboardStatus(null)
+            }, main)
+        }
+        updateKeyboardStatus(null)
+    }
+
+    private fun updateKeyboardStatus(problem: String?) {
+        val names = openMidi.values.map { "${it.name} (${it.ports.size} port${if (it.ports.size == 1) "" else "s"})" }
+        tvKeyboard.text = when {
+            problem != null -> "Keyboard: $problem"
+            names.isNotEmpty() -> "Keyboard: ${names.joinToString(", ")} ✓"
+            opening.isNotEmpty() -> "Keyboard: connecting…"
+            allDevices().isEmpty() -> "Keyboard: not connected (plug it in with an OTG adapter)"
+            else -> "Keyboard: found ${allDevices().size} MIDI device(s), none sends notes"
+        }
+    }
+
+    private fun close(m: OpenMidi) {
+        for ((port, r) in m.ports) {
+            try { port.disconnect(r) } catch (_: Exception) {}
+            try { port.close() } catch (_: Exception) {}
+        }
+        try { m.device.close() } catch (_: Exception) {}
     }
 
     private fun closeMidi() {
-        try { openPort?.disconnect(receiver) } catch (_: Exception) {}
-        try { openPort?.close() } catch (_: Exception) {}
-        try { openDevice?.close() } catch (_: Exception) {}
-        openPort = null
-        openDevice = null
-        openDeviceId = -1
+        openMidi.values.forEach { close(it) }
+        openMidi.clear()
     }
 
     private fun deviceName(info: MidiDeviceInfo): String {
@@ -193,6 +235,7 @@ class MainActivity : Activity() {
             ?: p.getString(MidiDeviceInfo.PROPERTY_PRODUCT)
             ?: "MIDI device"
     }
+
 
     /** Called on the MIDI thread. Every keyboard channel plays the selected sound. */
     private fun handleMidi(status: Int, d1: Int, d2: Int) {
