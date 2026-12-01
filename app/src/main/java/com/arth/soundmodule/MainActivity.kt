@@ -763,7 +763,7 @@ class MainActivity : Activity() {
 
     private fun openTutorial() {
         requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        setImmersive(true)
+        setFullScreen(true)
         tutorial.visibility = View.VISIBLE
         tutorialOpen = true
         val key = tutorialMidiKey
@@ -778,11 +778,11 @@ class MainActivity : Activity() {
         tutorial.visibility = View.GONE
         NativeEngine.allNotesOff()
         requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        setImmersive(false)
+        setFullScreen(false)
     }
 
     /** Hides the status and navigation bars while Learn mode is open (swipe from an edge to peek). */
-    private fun setImmersive(on: Boolean) {
+    private fun setFullScreen(on: Boolean) {
         if (Build.VERSION.SDK_INT >= 30) {
             val c = window.insetsController ?: return
             val bars = android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.navigationBars()
@@ -801,7 +801,7 @@ class MainActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         // Dialogs (e.g. "Choose song") can bring the bars back; hide them again.
-        if (hasFocus && tutorialOpen) setImmersive(true)
+        if (hasFocus && tutorialOpen) setFullScreen(true)
     }
 
     private fun demoNames(): List<String> =

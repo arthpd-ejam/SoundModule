@@ -48,6 +48,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
     private val autoActive = mutableListOf<TutorialNote>()
     private val userDown = BooleanArray(128)
     private var hits = 0
+    private var combo = 0
     private var misses = 0
 
     private val btnSong: Button
@@ -60,7 +61,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(Color.rgb(18, 18, 22))
+        setBackgroundColor(Color.rgb(10, 10, 18))
         isClickable = true // swallow touches meant for the screen underneath
 
         val bar = LinearLayout(ctx).apply {
@@ -126,7 +127,15 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             if (mode == Mode.PLAY_ALONG && n.start < time - window) continue
             if (best == null || abs(n.start - time) < abs(best.start - time)) best = n
         }
-        best?.let { it.state = 1; hits++ }
+        if (best != null) {
+            best.state = 1
+            hits++
+            combo++
+            notesView.hit(key, combo)
+        } else if (time > LEAD_IN || playing) {
+            combo = 0
+            notesView.wrong(key)
+        }
         if (!playing && mode == Mode.WAIT) play()
         updateLabels()
         notesView.invalidate()
@@ -168,6 +177,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         time = LEAD_IN
         nextAuto = 0
         hits = 0
+        combo = 0
         misses = 0
         waiting = false
         updateLabels()
@@ -225,7 +235,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         if (mode == Mode.PLAY_ALONG) {
             for (n in s.notes) {
                 if (n.start > t - 0.2) break
-                if (n.state == 0 && isUserNote(n)) { n.state = 2; misses++ }
+                if (n.state == 0 && isUserNote(n)) { n.state = 2; misses++; combo = 0; notesView.missed() }
             }
         }
         time = t
@@ -258,16 +268,79 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
 
     private inner class NotesView(ctx: Context) : View(ctx) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+        private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; isFakeBoldText = true }
         private val rect = RectF()
         private val blackPattern = booleanArrayOf(false, true, false, true, false, false, true, false, true, false, true, false)
         private val names = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
-        private val colRight = Color.rgb(79, 195, 247)
-        private val colLeft = Color.rgb(255, 183, 77)
-        private val colHit = Color.rgb(102, 187, 106)
-        private val colMiss = Color.rgb(239, 83, 80)
-        private val colUser = Color.rgb(171, 71, 188)
+        private val colRight = Color.rgb(41, 182, 246)
+        private val colLeft = Color.rgb(255, 167, 38)
+        private val colHit = Color.rgb(105, 240, 174)
+        private val colMiss = Color.rgb(255, 82, 82)
+        private val colGold = Color.rgb(255, 238, 88)
+
+        private var bgShader: android.graphics.Shader? = null
+
+        // ---- effects ----
+        private inner class Particle(var x: Float, var y: Float, var vx: Float, var vy: Float, var life: Float, val maxLife: Float, val color: Int, val size: Float)
+        private val particles = ArrayList<Particle>()
+        /** key → (time left, color) for the hit/wrong flash on the keyboard */
+        private val flashLeft = FloatArray(128)
+        private val flashColor = IntArray(128)
+        private var popup = ""
+        private var popupColor = Color.WHITE
+        private var popupLeft = 0f
+        private var shake = 0f
+        private var lastNs = 0L
+        private val rnd = java.util.Random()
+
+        init {
+            // Glow (shadow layers) on shapes needs software rendering before Android 9.
+            if (android.os.Build.VERSION.SDK_INT < 28) setLayerType(LAYER_TYPE_SOFTWARE, null)
+        }
+
+        fun handColor(hand: Int) = if (hand == 0) colRight else colLeft
+
+        fun hit(key: Int, combo: Int) {
+            flash(key, colHit)
+            burst(key, colHit, 22)
+            if (combo >= 5 && combo % 5 == 0) showPopup("$combo combo!", colGold) else if (combo >= 2) showPopup("Perfect", colHit)
+        }
+
+        fun wrong(key: Int) {
+            flash(key, colMiss)
+            burst(key, colMiss, 10)
+            shake = 0.25f
+            showPopup("Oops", colMiss)
+        }
+
+        fun missed() = showPopup("Miss", colMiss)
+
+        private fun showPopup(t: String, c: Int) { popup = t; popupColor = c; popupLeft = 0.7f }
+
+        private fun flash(key: Int, color: Int) {
+            if (key !in 0..127) return
+            flashLeft[key] = 0.45f
+            flashColor[key] = color
+            postInvalidateOnAnimation()
+        }
+
+        private var lastKeyCenter = FloatArray(128)
+        private var lastHitY = 0f
+
+        private fun burst(key: Int, color: Int, count: Int) {
+            if (key !in 0..127 || lastHitY == 0f) return
+            val x = lastKeyCenter[key]
+            repeat(count) {
+                val a = Math.toRadians(200.0 + rnd.nextDouble() * 140.0) // mostly upward
+                val sp = 250f + rnd.nextFloat() * 650f
+                val life = 0.35f + rnd.nextFloat() * 0.45f
+                particles.add(Particle(x, lastHitY, (Math.cos(a) * sp).toFloat(), (Math.sin(a) * sp).toFloat(),
+                    life, life, if (rnd.nextInt(4) == 0) Color.WHITE else color, 3f + rnd.nextFloat() * 5f))
+            }
+            postInvalidateOnAnimation()
+        }
 
         private fun isBlack(k: Int) = blackPattern[k % 12]
 
@@ -283,7 +356,23 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             return lo to hi
         }
 
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            bgShader = android.graphics.LinearGradient(0f, 0f, 0f, h.toFloat(),
+                intArrayOf(Color.rgb(8, 8, 20), Color.rgb(22, 16, 40), Color.rgb(10, 10, 18)), null,
+                android.graphics.Shader.TileMode.CLAMP)
+        }
+
+        private fun withAlpha(c: Int, a: Int) = Color.argb(a, Color.red(c), Color.green(c), Color.blue(c))
+        private fun lighten(c: Int, f: Float) = Color.rgb(
+            (Color.red(c) + (255 - Color.red(c)) * f).toInt(),
+            (Color.green(c) + (255 - Color.green(c)) * f).toInt(),
+            (Color.blue(c) + (255 - Color.blue(c)) * f).toInt())
+
         override fun onDraw(c: Canvas) {
+            val now = System.nanoTime()
+            val dt = if (lastNs == 0L) 0f else min(0.05f, (now - lastNs) / 1e9f)
+            lastNs = now
+
             val w = width.toFloat()
             val h = height.toFloat()
             val (lo, hi) = range()
@@ -291,21 +380,34 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             val ww = w / whiteCount
             val kbH = h * 0.24f
             val hitY = h - kbH
+            lastHitY = hitY
             val secondsVisible = 3.0
             val pps = hitY / secondsVisible
 
-            // x position and width of any key
+            if (shake > 0f) shake = max(0f, shake - dt)
+            val dx = if (shake > 0f) (rnd.nextFloat() - 0.5f) * 14f * (shake / 0.25f) else 0f
+            c.save()
+            c.translate(dx, 0f)
+
+            // Background
+            paint.shader = bgShader
+            c.drawRect(-20f, 0f, w + 20f, h, paint)
+            paint.shader = null
+
             val whiteIndex = IntArray(128)
             var wi = 0
             for (k in lo..hi) { whiteIndex[k] = wi; if (!isBlack(k)) wi++ }
             fun keyX(k: Int): Float = if (!isBlack(k)) whiteIndex[k] * ww else whiteIndex[k] * ww - ww * 0.3f
             fun keyW(k: Int): Float = if (!isBlack(k)) ww else ww * 0.6f
+            for (k in lo..hi) lastKeyCenter[k] = keyX(k) + keyW(k) / 2
 
-            // Octave guide lines
-            paint.color = Color.argb(40, 255, 255, 255)
-            for (k in lo..hi) if (k % 12 == 0) c.drawRect(keyX(k), 0f, keyX(k) + 1.5f, hitY, paint)
+            // Lane lines (every C brighter, every F faint)
+            for (k in lo..hi) {
+                if (k % 12 == 0) { paint.color = Color.argb(45, 140, 160, 255); c.drawRect(keyX(k), 0f, keyX(k) + 1.5f, hitY, paint) }
+                else if (k % 12 == 5) { paint.color = Color.argb(18, 140, 160, 255); c.drawRect(keyX(k), 0f, keyX(k) + 1f, hitY, paint) }
+            }
 
-            // Falling notes
+            // Falling notes with glow
             val s = song
             if (s != null) {
                 for (n in s.notes) {
@@ -314,67 +416,144 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
                     val yBottom = (hitY - (n.start - time) * pps).toFloat()
                     val yTop = (hitY - (n.end - time) * pps).toFloat()
                     val x = keyX(n.key)
-                    rect.set(x + 2f, yTop, x + keyW(n.key) - 2f, min(yBottom, hitY))
+                    val kw = keyW(n.key)
+                    rect.set(x + 2f, yTop, x + kw - 2f, min(yBottom, hitY))
                     if (rect.bottom <= rect.top) continue
-                    val base = if (n.hand == 0) colRight else colLeft
-                    paint.color = when (n.state) {
-                        1 -> if (isUserNote(n)) colHit else base
+                    val mine = isUserNote(n) || mode == Mode.WATCH
+                    val base = handColor(n.hand)
+                    val col = when (n.state) {
+                        1 -> if (isUserNote(n)) colHit else lighten(base, 0.25f)
                         2 -> colMiss
                         else -> base
                     }
-                    paint.alpha = if (isUserNote(n) || mode == Mode.WATCH) 255 else 110
-                    c.drawRoundRect(rect, 8f, 8f, paint)
+                    val alpha = if (mine) 255 else 120
+                    val radius = min(kw * 0.35f, 14f)
+                    // glow
+                    paint.color = withAlpha(col, alpha)
+                    paint.setShadowLayer(if (mine) 22f else 8f, 0f, 0f, withAlpha(col, if (mine) 200 else 60))
+                    c.drawRoundRect(rect, radius, radius, paint)
+                    paint.clearShadowLayer()
+                    // inner highlight
+                    glow.style = Paint.Style.STROKE
+                    glow.strokeWidth = 2f
+                    glow.color = withAlpha(lighten(col, 0.6f), if (mine) 200 else 80)
+                    c.drawRoundRect(rect, radius, radius, glow)
+                    glow.style = Paint.Style.FILL
+                    // note name near the bottom of the note
+                    if (kw > 22f && rect.height() > kw * 0.9f && mine) {
+                        text.color = withAlpha(Color.rgb(10, 10, 25), 200)
+                        text.textSize = min(kw * 0.5f, 26f)
+                        c.drawText(names[n.key % 12].take(if (isBlack(n.key)) 2 else 1), rect.centerX(), rect.bottom - 8f, text)
+                    }
                 }
             }
 
-            // Hit line
-            paint.color = if (waiting) Color.rgb(255, 235, 59) else Color.argb(160, 255, 255, 255)
-            paint.alpha = 255
-            c.drawRect(0f, hitY - 3f, w, hitY, paint)
-
-            // Keys lit by the song (notes sounding now)
+            // Keys currently lit by the song and expected keys
             val lit = IntArray(128) { -1 }
-            if (s != null) {
-                for (n in s.notes) {
-                    if (n.start > time) break
-                    if (n.end > time && n.key in lo..hi) lit[n.key] = n.hand
-                }
+            if (s != null) for (n in s.notes) {
+                if (n.start > time) break
+                if (n.end > time && n.key in lo..hi) lit[n.key] = n.hand
             }
-            // Expected keys while waiting
             val expected = BooleanArray(128)
             if (waiting && s != null) {
                 val next = s.notes.firstOrNull { it.state == 0 && isUserNote(it) }
-                if (next != null) s.notes.filter { it.state == 0 && isUserNote(it) && it.start - next.start < 0.05 && it.start >= next.start }
+                if (next != null) s.notes.filter { it.state == 0 && isUserNote(it) && it.start >= next.start && it.start - next.start < 0.05 }
                     .forEach { expected[it.key] = true }
             }
 
-            fun keyColor(k: Int, default: Int): Int = when {
-                userDown[k] -> colUser
-                expected[k] -> Color.rgb(255, 235, 59)
-                lit[k] == 0 -> colRight
-                lit[k] == 1 -> colLeft
-                else -> default
+            fun activeColor(k: Int): Int? = when {
+                flashLeft[k] > 0f -> flashColor[k]
+                userDown[k] -> Color.rgb(179, 136, 255)
+                expected[k] -> colGold
+                lit[k] >= 0 -> handColor(lit[k])
+                else -> null
             }
+
+            // Light beams rising from active keys
+            for (k in lo..hi) {
+                val col = activeColor(k) ?: continue
+                val cx = keyX(k) + keyW(k) / 2
+                val bw = keyW(k) * 1.3f
+                val beamH = kbH * (if (flashLeft[k] > 0f) 1.6f else 1.0f)
+                paint.shader = android.graphics.LinearGradient(0f, hitY, 0f, hitY - beamH,
+                    withAlpha(col, 150), withAlpha(col, 0), android.graphics.Shader.TileMode.CLAMP)
+                c.drawRect(cx - bw / 2, hitY - beamH, cx + bw / 2, hitY, paint)
+                paint.shader = null
+            }
+
+            // Glowing hit line
+            val lineCol = if (waiting) colGold else Color.rgb(170, 120, 255)
+            paint.color = lineCol
+            paint.setShadowLayer(16f, 0f, 0f, lineCol)
+            c.drawRect(0f - 20f, hitY - 3f, w + 20f, hitY, paint)
+            paint.clearShadowLayer()
+
+            // Keyboard base
+            paint.color = Color.rgb(12, 12, 16)
+            c.drawRect(-20f, hitY, w + 20f, h, paint)
+
             // White keys
             for (k in lo..hi) {
                 if (isBlack(k)) continue
                 val x = keyX(k)
-                paint.color = keyColor(k, Color.WHITE)
-                rect.set(x + 1f, hitY, x + ww - 1f, h)
-                c.drawRoundRect(rect, 6f, 6f, paint)
+                rect.set(x + 1.5f, hitY + 2f, x + ww - 1.5f, h - 2f)
+                val col = activeColor(k)
+                paint.shader = if (col != null)
+                    android.graphics.LinearGradient(0f, hitY, 0f, h, lighten(col, 0.35f), col, android.graphics.Shader.TileMode.CLAMP)
+                else android.graphics.LinearGradient(0f, hitY, 0f, h, Color.rgb(205, 205, 212), Color.WHITE, android.graphics.Shader.TileMode.CLAMP)
+                if (col != null) paint.setShadowLayer(18f, 0f, 0f, col)
+                c.drawRoundRect(rect, 7f, 7f, paint)
+                paint.clearShadowLayer()
+                paint.shader = null
                 if (k % 12 == 0) {
-                    text.color = Color.DKGRAY
-                    text.textSize = min(ww * 0.45f, 28f)
-                    c.drawText(names[0] + (k / 12 - 1), x + ww / 2, h - 10f, text)
+                    text.color = Color.rgb(90, 90, 110)
+                    text.textSize = min(ww * 0.42f, 26f)
+                    c.drawText(names[0] + (k / 12 - 1), x + ww / 2, h - 12f, text)
                 }
             }
             // Black keys
             for (k in lo..hi) {
                 if (!isBlack(k)) continue
                 val x = keyX(k)
-                paint.color = keyColor(k, Color.rgb(30, 30, 30))
-                rect.set(x, hitY, x + ww * 0.6f, hitY + kbH * 0.62f)
-                c.drawRoundRect(rect, 4f, 4f, paint)
+                rect.set(x, hitY + 2f, x + ww * 0.6f, hitY + kbH * 0.62f)
+                val col = activeColor(k)
+                paint.shader = if (col != null)
+                    android.graphics.LinearGradient(0f, hitY, 0f, rect.bottom, lighten(col, 0.2f), col, android.graphics.Shader.TileMode.CLAMP)
+                else android.graphics.LinearGradient(0f, hitY, 0f, rect.bottom, Color.rgb(20, 20, 24), Color.rgb(58, 58, 66), android.graphics.Shader.TileMode.CLAMP)
+                if (col != null) paint.setShadowLayer(16f, 0f, 0f, col)
+                c.drawRoundRect(rect, 5f, 5f, paint)
+                paint.clearShadowLayer()
+                paint.shader = null
+            }
+
+            // Particles
+            val iter = particles.iterator()
+            while (iter.hasNext()) {
+                val p = iter.next()
+                p.life -= dt
+                if (p.life <= 0f) { iter.remove(); continue }
+                p.vy += 900f * dt
+                p.x += p.vx * dt
+                p.y += p.vy * dt
+                val a = (255 * (p.life / p.maxLife)).toInt().coerceIn(0, 255)
+                paint.color = withAlpha(p.color, a)
+                paint.setShadowLayer(p.size * 2, 0f, 0f, withAlpha(p.color, a))
+                c.drawCircle(p.x, p.y, p.size * (0.5f + 0.5f * p.life / p.maxLife), paint)
+                paint.clearShadowLayer()
+            }
+            for (k in 0..127) if (flashLeft[k] > 0f) flashLeft[k] = max(0f, flashLeft[k] - dt)
+
+            c.restore()
+
+            // Popup text (Perfect / combo / Oops)
+            if (popupLeft > 0f) {
+                popupLeft = max(0f, popupLeft - dt)
+                val a = (255 * min(1f, popupLeft / 0.3f)).toInt()
+                text.textSize = min(h * 0.09f, 72f)
+                text.color = withAlpha(popupColor, a)
+                text.setShadowLayer(20f, 0f, 0f, withAlpha(popupColor, a))
+                c.drawText(popup, w / 2, hitY * 0.35f - (0.7f - popupLeft) * 60f, text)
+                text.clearShadowLayer()
             }
 
             // Hints
@@ -388,6 +567,11 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
                 val hint = if (mode == Mode.WAIT) "Press ▶ Play or just start playing" else "Press ▶ Play"
                 c.drawText(hint, w / 2, hitY / 2, text)
             }
+
+            // Keep animating while effects are alive (even when paused)
+            val anyFlash = flashLeft.any { it > 0f }
+            if (particles.isNotEmpty() || anyFlash || popupLeft > 0f || shake > 0f) postInvalidateOnAnimation()
+            else lastNs = 0L
         }
     }
 
