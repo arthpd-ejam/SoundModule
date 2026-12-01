@@ -246,12 +246,64 @@ def ode_to_joy_chords():
     write("hard", "Ode to Joy - full with chords (Beethoven)", 112, S(rh), S(lh, vel=60))
 
 
+# ================================================================ HYMNS & GOSPEL (public domain)
+
+def amazing_grace():
+    """New Britain (1829), words John Newton. 3/4 in G."""
+    rh = ("D4:1 G4:2 B4:.5 G4:.5 B4:2 A4:1 G4:2 E4:1 D4:2 D4:1 G4:2 B4:.5 G4:.5 B4:2 A4:1 D5:2 B4:1 "
+          "D5:1.5 B4:.5 D5:.5 B4:.5 G4:2 D4:1 E4:1.5 G4:.5 G4:.5 E4:.5 D4:2 D4:1 G4:2 B4:.5 G4:.5 "
+          "B4:2 A4:1 G4:3")
+    lh = ("-:1 (G2,D3):3 (G2,D3):3 (C3,G3):3 (G2,D3):3 (G2,D3):3 (E2,B2):3 (D2,A2):3 "
+          "(G2,D3):3 (G2,D3):3 (C3,G3):3 (G2,D3):3 (E2,B2):3 (D2,A2):3 (G2,D3):3")
+    write("easy", "Amazing Grace (Hymn)", 80, S(rh), S(lh, vel=55))
+
+
+def silent_night():
+    """Franz Gruber (1818). 6/8 in C, one dotted quarter = 1.5 beats."""
+    rh = ("G4:1.5 A4:.5 G4:1 E4:3 G4:1.5 A4:.5 G4:1 E4:3 D5:2 D5:1 B4:3 C5:2 C5:1 G4:3 "
+          "A4:2 A4:1 C5:1.5 B4:.5 A4:1 G4:1.5 A4:.5 G4:1 E4:3 "
+          "A4:2 A4:1 C5:1.5 B4:.5 A4:1 G4:1.5 A4:.5 G4:1 E4:3 "
+          "D5:2 D5:1 F5:1.5 D5:.5 B4:1 C5:3 E5:3 C5:1.5 G4:.5 E4:1 G4:1.5 F4:.5 D4:1 C4:6")
+    lh = ("(C3,G3):6 (C3,G3):6 (G2,D3):6 (C3,G3):6 (F2,C3):6 (C3,G3):6 (F2,C3):6 (C3,G3):6 "
+          "(G2,D3):6 (C3,G3):6 C3:3 G2:3 (C3,G3):6")
+    write("easy", "Silent Night (Hymn)", 72, S(rh), S(lh, vel=50))
+
+
+def saints():
+    """Traditional spiritual. 4/4 in C."""
+    rh = ("C4:1 E4:1 F4:1 G4:4 -:1 C4:1 E4:1 F4:1 G4:4 -:1 "
+          "C4:1 E4:1 F4:1 G4:2 E4:2 C4:2 E4:2 D4:4 -:1 "
+          "E4:1 D4:1 C4:3 C4:1 E4:2 G4:1.5 G4:.5 F4:4 "
+          "E4:1 F4:1 G4:2 E4:2 C4:2 D4:2 C4:4")
+    lh = ("C3:4 C3:4 C3:4 C3:4 C3:4 C3:4 G2:4 G2:4 "
+          "C3:4 C3:4 F2:6 C3:6 G2:4 C3:4")
+    write("easy", "When the Saints Go Marching In (Gospel)", 120, S(rh), S(lh, vel=55))
+
+
+def joy_to_the_world():
+    """Antioch (arr. Lowell Mason, 1839), words Isaac Watts. In D."""
+    rh = ("D5:2 C#5:1.5 B4:.5 A4:3 G4:1 F#4:2 E4:2 D4:3 "
+          "A4:1 B4:3 B4:1 C#5:3 C#5:1 D5:4 "
+          "D5:1 D5:1 C#5:1 B4:1 A4:1 A4:1.5 G4:.5 F#4:1 "
+          "D5:1 D5:1 C#5:1 B4:1 A4:1 A4:1.5 G4:.5 F#4:1 "
+          "F#4:1 F#4:1 F#4:1 F#4:1 F#4:.5 G4:.5 A4:3 "
+          "G4:.5 F#4:.5 E4:1 E4:1 E4:1 E4:.5 F#4:.5 G4:3 "
+          "F#4:.5 E4:.5 D4:1 D5:2 B4:1 A4:1.5 G4:.5 F#4:1 G4:1 F#4:2 E4:2 D4:4")
+    lh = ("(D3,A3):8 A2:4 D3:3 "
+          "G2:4 A2:5 D3:4 "
+          "D3:4 G2:2 A2:2 D3:4 G2:2 A2:2 "
+          "D3:8 A2:8 "
+          "D3:5 G2:4 A2:4 (D2,D3):4")
+    write("medium", "Joy to the World (Hymn)", 100, S(rh), S(lh, vel=55))
+
+
 if __name__ == "__main__":
     if os.path.isdir(ROOT):
         shutil.rmtree(ROOT)
     for fn in [twinkle, mary, frere_jacques, row_row, jingle_bells, ode_to_joy,
                fur_elise_opening, minuet_in_g, canon_in_d, greensleeves,
-               bach_prelude_c, ode_to_joy_chords]:
+               bach_prelude_c, ode_to_joy_chords,
+               amazing_grace, silent_night, saints, joy_to_the_world]:
         fn()
     for level in ("easy", "medium", "hard"):
         print(level, sorted(os.listdir(os.path.join(ROOT, level))))

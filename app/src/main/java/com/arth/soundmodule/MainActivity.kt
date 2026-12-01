@@ -842,7 +842,9 @@ class MainActivity : Activity() {
         val labels = mutableListOf<String>()
         demoNames().forEach { (lvl, path) ->
             keys.add("demo:$path")
-            labels.add("${levels.first { it.first == lvl }.second}  ·  ${titleOf(path)}")
+            val title = titleOf(path)
+            val sacred = title.contains("(Hymn)") || title.contains("(Gospel)")
+            labels.add("${levels.first { it.first == lvl }.second}  ·  ${if (sacred) "⛪ " else ""}$title")
         }
         midiDir().listFiles()?.filter { it.isFile && it.name.lowercase().let { n -> n.endsWith(".mid") || n.endsWith(".midi") } }
             ?.sortedBy { it.name.lowercase() }
