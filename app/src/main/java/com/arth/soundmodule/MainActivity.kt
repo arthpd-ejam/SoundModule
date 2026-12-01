@@ -1,6 +1,17 @@
 package com.arth.soundmodule
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.pm.PackageManager
+import android.os.ParcelUuid
+import android.provider.Settings
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -137,6 +148,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        stopBleScan()
         closeMidi()
         NativeEngine.allNotesOff()
         NativeEngine.stop()
@@ -162,6 +174,7 @@ class MainActivity : Activity() {
             }
         }, main)
         connectAll()
+        autoConnectBluetooth()
     }
 
     @Suppress("DEPRECATION")
@@ -176,6 +189,8 @@ class MainActivity : Activity() {
         val mm = midiManager ?: return
         for (info in allDevices()) {
             if (info.outputPortCount == 0 || info.id in openMidi || info.id in opening) continue
+            // Bluetooth keyboards are connected explicitly via the Bluetooth button.
+            if (info.type == MidiDeviceInfo.TYPE_BLUETOOTH) continue
             opening.add(info.id)
             val name = deviceName(info)
             mm.openDevice(info, { device ->
@@ -184,15 +199,7 @@ class MainActivity : Activity() {
                     updateKeyboardStatus("couldn't open $name")
                     return@openDevice
                 }
-                val ports = info.ports
-                    .filter { it.type == MidiDeviceInfo.PortInfo.TYPE_OUTPUT }
-                    .mapNotNull { pi ->
-                        device.openOutputPort(pi.portNumber)?.let { port ->
-                            val r = makeReceiver()
-                            port.connect(r)
-                            port to r
-                        }
-                    }
+                val ports = openAllOutputPorts(device)
                 if (ports.isEmpty()) {
                     device.close()
                     updateKeyboardStatus("$name is busy (close other music apps)")
@@ -203,6 +210,150 @@ class MainActivity : Activity() {
             }, main)
         }
         updateKeyboardStatus(null)
+    }
+
+    private fun openAllOutputPorts(device: MidiDevice): List<Pair<MidiOutputPort, MidiReceiver>> =
+        device.info.ports
+            .filter { it.type == MidiDeviceInfo.PortInfo.TYPE_OUTPUT }
+            .mapNotNull { pi ->
+                device.openOutputPort(pi.portNumber)?.let { port ->
+                    val r = makeReceiver()
+                    port.connect(r)
+                    port to r
+                }
+            }
+
+    // ---------------------------------------------------------------- Bluetooth MIDI
+
+    private val btRequestScan = 7
+    private val btRequestAuto = 8
+    private val bleMidiUuid: ParcelUuid = ParcelUuid.fromString("03B80E5A-EDE8-4B33-A751-6CE34EC4C700")
+    private var scanCallback: ScanCallback? = null
+    private var scanDialog: AlertDialog? = null
+
+    private fun btPermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+
+    private fun hasBtPermissions() =
+        btPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+    private fun btAdapter() = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+
+    private fun onBluetoothClicked() {
+        if (!hasBtPermissions()) {
+            requestPermissions(btPermissions(), btRequestScan)
+            return
+        }
+        startBleScan()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == btRequestScan) {
+            if (hasBtPermissions()) startBleScan()
+            else Toast.makeText(this, "Allow \"Nearby devices\" so the app can find your Bluetooth keyboard", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** Reconnects to the last Bluetooth keyboard on app start. */
+    @SuppressLint("MissingPermission")
+    private fun autoConnectBluetooth() {
+        val address = prefs.getString("btAddress", null) ?: return
+        if (!hasBtPermissions()) return
+        val adapter = btAdapter() ?: return
+        if (!adapter.isEnabled) return
+        val dev = try { adapter.getRemoteDevice(address) } catch (_: Exception) { return }
+        connectBluetooth(dev, prefs.getString("btName", null) ?: "Bluetooth keyboard")
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startBleScan() {
+        val adapter = btAdapter()
+        if (adapter == null) {
+            Toast.makeText(this, "This phone has no Bluetooth", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!adapter.isEnabled) {
+            Toast.makeText(this, "Turn on Bluetooth first", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            return
+        }
+        val scanner = adapter.bluetoothLeScanner ?: return
+        stopBleScan()
+
+        val found = mutableListOf<BluetoothDevice>()
+        val labels = mutableListOf<String>()
+        val listAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val d = result.device
+                val name = result.scanRecord?.deviceName ?: (try { d.name } catch (_: Exception) { null }) ?: return
+                val isMidi = result.scanRecord?.serviceUuids?.contains(bleMidiUuid) == true ||
+                    name.contains("MIDI", ignoreCase = true)
+                if (!isMidi) return
+                runOnUiThread {
+                    if (found.none { it.address == d.address }) {
+                        found.add(d)
+                        labels.add(name)
+                        listAdapter.notifyDataSetChanged()
+                        scanDialog?.setTitle("Tap your keyboard to connect")
+                    }
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                runOnUiThread { scanDialog?.setTitle("Bluetooth scan failed (error $errorCode)") }
+            }
+        }
+        scanCallback = cb
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        scanner.startScan(null, settings, cb)
+
+        scanDialog = AlertDialog.Builder(this)
+            .setTitle("Searching for Bluetooth MIDI…")
+            .setAdapter(listAdapter) { _, which ->
+                stopBleScan()
+                found.getOrNull(which)?.let { connectBluetooth(it, labels[which]) }
+            }
+            .setNegativeButton("Cancel") { _, _ -> stopBleScan() }
+            .setOnDismissListener { stopBleScan() }
+            .show()
+        main.postDelayed({
+            if (scanCallback === cb) {
+                stopBleScan()
+                if (found.isEmpty()) scanDialog?.setTitle("No Bluetooth MIDI keyboard found. Is the keyboard on?")
+            }
+        }, 20_000)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopBleScan() {
+        val cb = scanCallback ?: return
+        scanCallback = null
+        try { btAdapter()?.bluetoothLeScanner?.stopScan(cb) } catch (_: Exception) {}
+    }
+
+    private fun connectBluetooth(dev: BluetoothDevice, name: String) {
+        val mm = midiManager ?: return
+        tvKeyboard.text = "Keyboard: connecting to $name (Bluetooth)…"
+        mm.openBluetoothDevice(dev, { device ->
+            if (device == null) {
+                updateKeyboardStatus("couldn't connect to $name over Bluetooth")
+                return@openBluetoothDevice
+            }
+            val ports = openAllOutputPorts(device)
+            if (ports.isEmpty()) {
+                try { device.close() } catch (_: Exception) {}
+                updateKeyboardStatus("$name connected but has no MIDI output")
+                return@openBluetoothDevice
+            }
+            openMidi.remove(device.info.id)?.let { close(it) }
+            openMidi[device.info.id] = OpenMidi("$name (Bluetooth)", device, ports)
+            prefs.edit().putString("btAddress", dev.address).putString("btName", name).apply()
+            updateKeyboardStatus(null)
+        }, main)
     }
 
     private fun updateKeyboardStatus(problem: String?) {
@@ -337,6 +488,7 @@ class MainActivity : Activity() {
         }
         findViewById<Button>(R.id.btnPanic).setOnClickListener { NativeEngine.allNotesOff() }
         findViewById<Button>(R.id.btnAddFont).setOnClickListener { pickSoundFont() }
+        findViewById<Button>(R.id.btnBluetooth).setOnClickListener { onBluetoothClicked() }
     }
 
     // ---------------------------------------------------------------- preset list
