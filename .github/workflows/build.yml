@@ -27,12 +27,12 @@ jobs:
         run: gradle assembleDebug --stacktrace --no-daemon
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk ArthPiano.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk YohansPianoApp.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ArthPiano-apk
-          path: ArthPiano.apk
+          name: YohansPianoApp-apk
+          path: YohansPianoApp.apk
 
       - name: Publish to "latest-build" release
         env:
@@ -40,6 +40,6 @@ jobs:
         run: |
           if ! gh release view latest-build >/dev/null 2>&1; then
             gh release create latest-build --title "Latest build" \
-              --notes "Built automatically from the main branch. Download ArthPiano.apk below."
+              --notes "Built automatically from the main branch. Download YohansPianoApp.apk below."
           fi
-          gh release upload latest-build ArthPiano.apk --clobber
+          gh release upload latest-build YohansPianoApp.apk --clobber
