@@ -1,0 +1,322 @@
+// SoundModule native engine: Oboe audio output + TinySoundFont SF2 synth.
+//
+// Threading model
+//  - The audio callback owns all synth state changes. Other threads (MIDI,
+//    UI) never touch the synth directly: they append events to a queue under
+//    `mtx`, and the audio callback drains it with try_lock so it never blocks.
+//  - Loading a SoundFont happens off the audio thread; the finished font is
+//    swapped in under the same mutex.
+
+#include <jni.h>
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
+#include <android/log.h>
+#include <oboe/Oboe.h>
+
+#include <atomic>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#define TSF_IMPLEMENTATION
+#include "tsf.h"
+
+#define LOG_TAG "SoundModule"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+namespace {
+
+constexpr int kChannel = 0;
+constexpr int kMaxVoices = 128;
+
+enum class EvType { NoteOn, NoteOff, Control, PitchBend, SetPreset, SetVolume, AllOff };
+
+struct Event {
+    EvType type;
+    int a;
+    int b;
+    float f;
+};
+
+struct PresetInfo {
+    std::string name;
+    int bank;
+    int number;
+};
+
+class Engine : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
+public:
+    bool start() {
+        std::lock_guard<std::mutex> streamLock(streamMtx);
+        return openStreamLocked();
+    }
+
+    void stop() {
+        std::lock_guard<std::mutex> streamLock(streamMtx);
+        if (stream) {
+            stream->stop();
+            stream->close();
+            stream.reset();
+        }
+    }
+
+    int sampleRate() const { return currentRate.load(); }
+
+    std::string audioInfo() {
+        std::lock_guard<std::mutex> streamLock(streamMtx);
+        if (!stream) return "Audio: not running";
+        char buf[160];
+        snprintf(buf, sizeof(buf), "Audio: %d Hz, %s, buffer %d frames (burst %d)",
+                 stream->getSampleRate(),
+                 stream->getAudioApi() == oboe::AudioApi::AAudio ? "AAudio" : "OpenSL ES",
+                 stream->getBufferSizeInFrames(), stream->getFramesPerBurst());
+        return buf;
+    }
+
+    // Takes ownership of `font` (already parsed, not yet in use).
+    bool installFont(tsf* font) {
+        if (!font) return false;
+        tsf_set_output(font, TSF_STEREO_INTERLEAVED, currentRate.load(), 0.0f);
+        tsf_set_max_voices(font, kMaxVoices);
+        tsf_channel_set_presetindex(font, kChannel, 0);
+        tsf_set_volume(font, volume.load());
+
+        std::vector<PresetInfo> list;
+        int count = tsf_get_presetcount(font);
+        list.reserve(count);
+        for (int i = 0; i < count; i++) {
+            const char* n = tsf_get_presetname(font, i);
+            list.push_back({n ? n : "", font->presets[i].bank, font->presets[i].preset});
+        }
+
+        tsf* old;
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            old = synth;
+            synth = font;
+            pending.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lk(presetMtx);
+            presets = std::move(list);
+        }
+        if (old) tsf_close(old);
+        return true;
+    }
+
+    void push(const Event& e) {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (pending.size() < 4096) pending.push_back(e);
+    }
+
+    void setVolume(float v) {
+        volume.store(v);
+        push({EvType::SetVolume, 0, 0, v});
+    }
+
+    std::vector<PresetInfo> presetList() {
+        std::lock_guard<std::mutex> lk(presetMtx);
+        return presets;
+    }
+
+    // ---- Oboe callbacks ----
+    oboe::DataCallbackResult onAudioReady(oboe::AudioStream* s, void* audioData, int32_t numFrames) override {
+        float* out = static_cast<float*>(audioData);
+        std::unique_lock<std::mutex> lk(mtx, std::try_to_lock);
+        if (!lk.owns_lock() || !synth) {
+            memset(out, 0, sizeof(float) * numFrames * 2);
+            return oboe::DataCallbackResult::Continue;
+        }
+        for (const Event& e : pending) apply(e);
+        pending.clear();
+        tsf_render_float(synth, out, numFrames, 0);
+        return oboe::DataCallbackResult::Continue;
+    }
+
+    void onErrorAfterClose(oboe::AudioStream*, oboe::Result error) override {
+        // Typically the output device changed (headphones plugged/unplugged).
+        LOGI("Stream closed (%s), reopening", oboe::convertToText(error));
+        std::lock_guard<std::mutex> streamLock(streamMtx);
+        stream.reset();
+        openStreamLocked();
+    }
+
+private:
+    bool openStreamLocked() {
+        if (stream) return true;
+        oboe::AudioStreamBuilder b;
+        b.setDirection(oboe::Direction::Output)
+            ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
+            ->setSharingMode(oboe::SharingMode::Exclusive)
+            ->setFormat(oboe::AudioFormat::Float)
+            ->setChannelCount(oboe::ChannelCount::Stereo)
+            ->setUsage(oboe::Usage::Game)
+            ->setDataCallback(this)
+            ->setErrorCallback(this);
+        oboe::Result r = b.openStream(stream);
+        if (r != oboe::Result::OK) {
+            LOGE("openStream failed: %s", oboe::convertToText(r));
+            stream.reset();
+            return false;
+        }
+        // Two bursts is the usual sweet spot between latency and glitches.
+        stream->setBufferSizeInFrames(stream->getFramesPerBurst() * 2);
+        int rate = stream->getSampleRate();
+        if (rate != currentRate.load()) {
+            currentRate.store(rate);
+            std::lock_guard<std::mutex> lk(mtx);
+            if (synth) tsf_set_output(synth, TSF_STEREO_INTERLEAVED, rate, 0.0f);
+        }
+        r = stream->requestStart();
+        if (r != oboe::Result::OK) {
+            LOGE("requestStart failed: %s", oboe::convertToText(r));
+            stream->close();
+            stream.reset();
+            return false;
+        }
+        LOGI("Stream started: %d Hz, burst %d", rate, stream->getFramesPerBurst());
+        return true;
+    }
+
+    void apply(const Event& e) {
+        switch (e.type) {
+            case EvType::NoteOn:
+                if (e.b > 0) tsf_channel_note_on(synth, kChannel, e.a, e.b / 127.0f);
+                else tsf_channel_note_off(synth, kChannel, e.a);
+                break;
+            case EvType::NoteOff:
+                tsf_channel_note_off(synth, kChannel, e.a);
+                break;
+            case EvType::Control:
+                // Bank select is handled by the app's sound list, not the keyboard.
+                if (e.a == 0 || e.a == 32) break;
+                tsf_channel_midi_control(synth, kChannel, e.a, e.b);
+                break;
+            case EvType::PitchBend:
+                tsf_channel_set_pitchwheel(synth, kChannel, e.a);
+                break;
+            case EvType::SetPreset:
+                tsf_channel_sounds_off_all(synth, kChannel);
+                tsf_channel_set_presetindex(synth, kChannel, e.a);
+                break;
+            case EvType::SetVolume:
+                tsf_set_volume(synth, e.f);
+                break;
+            case EvType::AllOff:
+                tsf_channel_set_sustain(synth, kChannel, 0);
+                tsf_channel_sounds_off_all(synth, kChannel);
+                break;
+        }
+    }
+
+    std::mutex mtx;          // guards synth + pending
+    std::mutex streamMtx;    // guards stream
+    std::mutex presetMtx;    // guards presets
+    tsf* synth = nullptr;
+    std::vector<Event> pending;
+    std::vector<PresetInfo> presets;
+    std::shared_ptr<oboe::AudioStream> stream;
+    std::atomic<int> currentRate{48000};
+    std::atomic<float> volume{1.0f};
+};
+
+Engine& engine() {
+    static Engine e;
+    return e;
+}
+
+}  // namespace
+
+extern "C" {
+
+#define FN(name) Java_com_arth_soundmodule_NativeEngine_##name
+
+JNIEXPORT jboolean JNICALL FN(start)(JNIEnv*, jobject) {
+    return engine().start() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL FN(stop)(JNIEnv*, jobject) {
+    engine().stop();
+}
+
+JNIEXPORT jstring JNICALL FN(audioInfo)(JNIEnv* env, jobject) {
+    return env->NewStringUTF(engine().audioInfo().c_str());
+}
+
+JNIEXPORT jboolean JNICALL FN(loadAsset)(JNIEnv* env, jobject, jobject assetManager, jstring jname) {
+    AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
+    const char* name = env->GetStringUTFChars(jname, nullptr);
+    AAsset* asset = AAssetManager_open(mgr, name, AASSET_MODE_BUFFER);
+    env->ReleaseStringUTFChars(jname, name);
+    if (!asset) {
+        LOGE("asset not found");
+        return JNI_FALSE;
+    }
+    const void* buf = AAsset_getBuffer(asset);
+    off_t len = AAsset_getLength(asset);
+    tsf* font = buf ? tsf_load_memory(buf, static_cast<int>(len)) : nullptr;
+    AAsset_close(asset);
+    if (!font) {
+        LOGE("failed to parse asset soundfont");
+        return JNI_FALSE;
+    }
+    return engine().installFont(font) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL FN(loadFile)(JNIEnv* env, jobject, jstring jpath) {
+    const char* path = env->GetStringUTFChars(jpath, nullptr);
+    tsf* font = tsf_load_filename(path);
+    env->ReleaseStringUTFChars(jpath, path);
+    if (!font) {
+        LOGE("failed to parse soundfont file");
+        return JNI_FALSE;
+    }
+    return engine().installFont(font) ? JNI_TRUE : JNI_FALSE;
+}
+
+// Returns presets as "bank|number|name" strings.
+JNIEXPORT jobjectArray JNICALL FN(presets)(JNIEnv* env, jobject) {
+    std::vector<PresetInfo> list = engine().presetList();
+    jclass strCls = env->FindClass("java/lang/String");
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(list.size()), strCls, nullptr);
+    for (size_t i = 0; i < list.size(); i++) {
+        std::string s = std::to_string(list[i].bank) + "|" + std::to_string(list[i].number) + "|" + list[i].name;
+        jstring js = env->NewStringUTF(s.c_str());
+        env->SetObjectArrayElement(arr, static_cast<jsize>(i), js);
+        env->DeleteLocalRef(js);
+    }
+    return arr;
+}
+
+JNIEXPORT void JNICALL FN(setPreset)(JNIEnv*, jobject, jint index) {
+    engine().push({EvType::SetPreset, index, 0, 0.0f});
+}
+
+JNIEXPORT void JNICALL FN(noteOn)(JNIEnv*, jobject, jint key, jint vel) {
+    engine().push({EvType::NoteOn, key, vel, 0.0f});
+}
+
+JNIEXPORT void JNICALL FN(noteOff)(JNIEnv*, jobject, jint key) {
+    engine().push({EvType::NoteOff, key, 0, 0.0f});
+}
+
+JNIEXPORT void JNICALL FN(control)(JNIEnv*, jobject, jint cc, jint value) {
+    engine().push({EvType::Control, cc, value, 0.0f});
+}
+
+JNIEXPORT void JNICALL FN(pitchBend)(JNIEnv*, jobject, jint value14bit) {
+    engine().push({EvType::PitchBend, value14bit, 0, 0.0f});
+}
+
+JNIEXPORT void JNICALL FN(setVolume)(JNIEnv*, jobject, jfloat v) {
+    engine().setVolume(v);
+}
+
+JNIEXPORT void JNICALL FN(allNotesOff)(JNIEnv*, jobject) {
+    engine().push({EvType::AllOff, 0, 0, 0.0f});
+}
+
+}  // extern "C"
