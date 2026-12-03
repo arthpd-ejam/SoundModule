@@ -205,8 +205,11 @@ object MidiFile {
         for (tr in tracks) {
             val n = names[tr]?.lowercase() ?: continue
             when {
-                "left" in n || Regex("\\blh\\b").containsMatchIn(n) || "bass" in n -> byName[tr] = 1
-                "right" in n || Regex("\\brh\\b").containsMatchIn(n) || "melody" in n -> byName[tr] = 0
+                // English, French, Spanish, German, Italian
+                listOf("left", "gauche", "izquierda", "links", "sinistra", "bass").any { it in n } ||
+                    Regex("\\b(lh|mg|m\\.g\\.)\\b").containsMatchIn(n) -> byName[tr] = 1
+                listOf("right", "droite", "derecha", "rechts", "destra", "melody").any { it in n } ||
+                    Regex("\\b(rh|md|m\\.d\\.)\\b").containsMatchIn(n) -> byName[tr] = 0
             }
         }
         if (byName.size == tracks.size && tracks.isNotEmpty()) return { byName[it.track] ?: 0 }

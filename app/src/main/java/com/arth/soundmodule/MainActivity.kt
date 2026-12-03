@@ -1177,19 +1177,22 @@ class MainActivity : Activity() {
 
     private fun importMidi(uri: Uri) {
         val name = displayName(uri) ?: "song.mid"
-        val lower = name.lowercase()
-        if (!lower.endsWith(".mid") && !lower.endsWith(".midi")) {
-            Toast.makeText(this, "Please pick a .mid file", Toast.LENGTH_LONG).show()
-            return
-        }
-        val safeName = name.replace(Regex("[^A-Za-z0-9._ ()-]"), "_")
         try {
-            contentResolver.openInputStream(uri)!!.use { input ->
-                FileOutputStream(File(midiDir(), safeName)).use { input.copyTo(it) }
+            val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+            // Recognize MIDI by content ("MThd"), whatever the file is called (e.g. "song.mid.rtx").
+            if (bytes.size < 14 || String(bytes, 0, 4, Charsets.ISO_8859_1) != "MThd") {
+                Toast.makeText(this, "That file isn't a MIDI file", Toast.LENGTH_LONG).show()
+                return
             }
+            var base = name
+            while (base.contains('.') && base.substringAfterLast('.').lowercase() in listOf("mid", "midi", "rtx", "kar", "txt", "bin")) {
+                base = base.substringBeforeLast('.')
+            }
+            val safeName = base.replace(Regex("[^A-Za-z0-9._ ()-]"), "_").ifBlank { "song" } + ".mid"
+            File(midiDir(), safeName).writeBytes(bytes)
             if (loadTutorialSong("file:$safeName")) closeBrowser()
         } catch (e: Exception) {
-            Toast.makeText(this, "Couldn't copy $safeName", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Couldn't import $name", Toast.LENGTH_LONG).show()
         }
     }
 
