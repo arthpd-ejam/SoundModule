@@ -39,13 +39,15 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         fun tutorialChooseSong()
         fun tutorialOpenSettings()
         fun tutorialOpenKeyboardSetup()
+        fun tutorialSaveTake(midi: ByteArray, title: String)
+        fun tutorialNoteGame()
         fun tutorialFx(kind: Int)
         fun tutorialPrefs(): SharedPreferences
     }
 
     private enum class Mode(val label: String) { WAIT("Wait for me"), PLAY_ALONG("Play along"), WATCH("Watch") }
 
-    private val hands = listOf("Both hands", "Right hand", "Left hand")
+    private val hands = listOf("Both hands", "Right hand", "Left hand", "Melody only")
     private val speeds = listOf(1.0, 0.75, 0.5, 0.25)
     /** speedIdx == speeds.size means "Auto": starts slow and speeds up after clean passes. */
     private var autoSpeed = 0.5
@@ -99,6 +101,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
     private var touchKeys = false
     private var chordNames = true
     private var sustainDown = false
+    private var showStaff = false
 
     // ---- views
     private val btnPlay: Button
@@ -107,6 +110,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
     private val btnSpeed: Button
     private val btnLoop: Button
     private val btnMetro: Button
+    private val btnRec: Button
     private val tvScore: TextView
     private val tvKeyboard: TextView
     private val progress = ProgressView(ctx)
@@ -151,6 +155,9 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             prefs.edit().putBoolean("metronome", metronome).apply()
             updateLabels()
         }
+        btnRec = button("⏺ Rec") { if (recording) stopRec() else startRec() }
+        lateinit var more: Button
+        more = button("⋯ More") { showMoreMenu(more) }
         button("⚙") { pause(); host.tutorialOpenSettings() }
         tvScore = TextView(ctx).apply { setTextColor(Color.LTGRAY); textSize = 14f; setPadding(dp(10f).toInt(), 0, dp(10f).toInt(), 0) }
         bar.addView(tvScore)
@@ -180,8 +187,22 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
 
     fun setSong(s: TutorialSong, key: String) {
         stop()
-        song = s
+        baseSong = s
         songKey = key
+        verses = 1
+        applyHandOverrides(s)
+        rebuildSong()
+    }
+
+    /** The song as loaded (one verse); `song` is what's being played (maybe several verses). */
+    private var baseSong: TutorialSong? = null
+    private var verses = 1
+
+    private fun rebuildSong() {
+        val b = baseSong ?: return
+        stop()
+        val s = b.repeated(verses)
+        song = s
         loopA = -1.0; loopB = -1.0
         leadIn = -max(2.0, s.beatsPerBar * s.beatSec)
         applyFold()
@@ -200,6 +221,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         fxOn = prefs.getBoolean("fxSounds", true)
         touchKeys = prefs.getBoolean("touchKeys", false)
         chordNames = prefs.getBoolean("chordNames", true)
+        showStaff = prefs.getBoolean("showStaff", false)
         applyFold()
         updateLabels()
         notesView.invalidate()
@@ -210,9 +232,10 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         tvKeyboard.setTextColor(if (connected) Color.rgb(105, 240, 174) else Color.rgb(255, 138, 128))
     }
 
-    fun userNoteOn(key: Int) {
+    fun userNoteOn(key: Int, velocity: Int = 100) {
         if (key !in 0..127) return
         userDown[key] = true
+        if (recording) take.add(TakeEvent(android.os.SystemClock.uptimeMillis() - recStart, true, key, velocity))
         val s = song ?: return
         if (mode == Mode.WATCH || finished) { notesView.invalidate(); return }
         val window = if (mode == Mode.WAIT) 0.35 else 0.25
@@ -263,10 +286,12 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
 
     fun userNoteOff(key: Int) {
         if (key in 0..127) userDown[key] = false
+        if (recording && key in 0..127) take.add(TakeEvent(android.os.SystemClock.uptimeMillis() - recStart, false, key, 0))
         notesView.invalidate()
     }
 
     fun stop() {
+        stopTake()
         playing = false
         releaseAuto()
         Choreographer.getInstance().removeFrameCallback(frame)
@@ -316,6 +341,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
 
     private fun play() {
         val s = song ?: return
+        stopTake()
         hideResults()
         if (finished || time >= s.duration + 0.5) restart()
         playing = true
@@ -383,6 +409,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         mode == Mode.WATCH -> false
         handIdx == 1 -> n.hand == 0
         handIdx == 2 -> n.hand == 1
+        handIdx == 3 -> n.isMelody
         else -> true
     }
 
@@ -480,6 +507,206 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         }
     }
 
+
+
+    // ================================================================ "More" menu: staff, verses, hands, recordings
+
+    private fun showMoreMenu(anchor: View) {
+        val pm = android.widget.PopupMenu(context, anchor)
+        val m = pm.menu
+        m.add(0, 1, 0, if (showStaff) "🎼 Hide staff" else "🎼 Show staff (note reading)")
+        val vs = m.addSubMenu(0, 2, 1, "🔁 Verses: $verses×")
+        for (v in 1..4) vs.add(1, 100 + v, v, "$v verse" + if (v > 1) "s" else "")
+        m.add(0, 3, 2, "✋ Fix hands for this song…")
+        m.add(0, 4, 3, "▶ Play my recording")
+        m.add(0, 5, 4, "💾 Save my recording")
+        m.add(0, 6, 5, "🎯 Note reading game")
+        pm.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> { showStaff = !showStaff; prefs.edit().putBoolean("showStaff", showStaff).apply(); notesView.invalidate() }
+                in 101..104 -> { verses = item.itemId - 100; rebuildSong(); notesView.toast("$verses verse" + if (verses > 1) "s" else "") }
+                3 -> showHandFixer()
+                4 -> playTake()
+                5 -> saveTake()
+                6 -> { pause(); host.tutorialNoteGame() }
+            }
+            true
+        }
+        pm.show()
+    }
+
+    /** Which verse is playing (1-based), or 0 when there's only one. */
+    private fun currentVerse(): Int {
+        val s = song ?: return 0
+        if (verses <= 1 || s.verseSpan <= 0) return 0
+        return (max(0.0, time) / s.verseSpan).toInt().coerceIn(0, verses - 1) + 1
+    }
+
+    // ---- hand fixer -------------------------------------------------------------------------
+
+    private fun applyHandOverrides(s: TutorialSong) {
+        val key = songKey ?: return
+        val json = prefs.getString("hands:$key", null)
+        if (json == null) { s.notes.forEach { it.hand = it.origHand }; return }
+        try {
+            val o = org.json.JSONObject(json)
+            if (o.optBoolean("split")) {
+                val at = o.optInt("splitAt", 60)
+                s.notes.forEach { it.hand = if (it.origKey < at) 1 else 0 }
+            } else {
+                val parts = o.optJSONObject("parts")
+                s.notes.forEach { n -> n.hand = if (parts != null && parts.has(n.part.toString())) parts.getInt(n.part.toString()) else n.origHand }
+            }
+        } catch (_: Exception) { s.notes.forEach { it.hand = it.origHand } }
+    }
+
+    private fun showHandFixer() {
+        val s = baseSong ?: return
+        val key = songKey ?: return
+        pause()
+        val parts = s.notes.map { it.part }.distinct().sorted()
+        val names = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+        val choice = HashMap<Int, Int>()
+        parts.forEach { p -> choice[p] = s.notes.filter { it.part == p }.groupingBy { it.hand }.eachCount().maxByOrNull { it.value }?.key ?: 0 }
+        var split = false
+
+        val box = LinearLayout(context).apply { orientation = VERTICAL; setPadding(dp(20f).toInt(), dp(8f).toInt(), dp(20f).toInt(), 0) }
+        box.addView(TextView(context).apply {
+            text = "Choose which hand plays each part. Hymnals often have 4 parts: soprano + alto = right hand, tenor + bass = left hand."
+            textSize = 13f
+        })
+        val partRows = LinearLayout(context).apply { orientation = VERTICAL }
+        for (p in parts) {
+            val ns = s.notes.filter { it.part == p }
+            val avg = ns.map { it.origKey }.average().toInt()
+            val row = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6f).toInt(), 0, 0) }
+            row.addView(TextView(context).apply {
+                text = "${s.partNames[p] ?: "Part ${p + 1}"}\n${ns.size} notes · around ${names[avg % 12]}${avg / 12 - 1}"
+                textSize = 14f
+            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            val group = android.widget.RadioGroup(context).apply { orientation = HORIZONTAL }
+            val r = android.widget.RadioButton(context).apply { text = "Right"; id = View.generateViewId() }
+            val l = android.widget.RadioButton(context).apply { text = "Left"; id = View.generateViewId() }
+            group.addView(r); group.addView(l)
+            group.check(if (choice[p] == 1) l.id else r.id)
+            group.setOnCheckedChangeListener { _, id -> choice[p] = if (id == l.id) 1 else 0 }
+            row.addView(group)
+            partRows.addView(row)
+        }
+        val splitBox = android.widget.CheckBox(context).apply {
+            text = "Ignore parts — split by pitch (below middle C = left hand)"
+            setOnCheckedChangeListener { _, c -> split = c; partRows.alpha = if (c) 0.35f else 1f }
+        }
+        box.addView(splitBox)
+        box.addView(partRows)
+
+        android.app.AlertDialog.Builder(context)
+            .setTitle("Fix hands · ${s.title}")
+            .setView(android.widget.ScrollView(context).apply { addView(box) })
+            .setPositiveButton("Apply") { _, _ ->
+                val o = org.json.JSONObject()
+                if (split) o.put("split", true).put("splitAt", 60)
+                else o.put("parts", org.json.JSONObject().apply { choice.forEach { (p, h) -> put(p.toString(), h) } })
+                prefs.edit().putString("hands:$key", o.toString()).apply()
+                applyHandOverrides(s)
+                rebuildSong()
+                notesView.toast("Hands updated")
+            }
+            .setNeutralButton("Reset") { _, _ ->
+                prefs.edit().remove("hands:$key").apply()
+                applyHandOverrides(s)
+                rebuildSong()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---- recording ---------------------------------------------------------------------------
+
+    private class TakeEvent(val ms: Long, val on: Boolean, val key: Int, val vel: Int)
+    private val take = ArrayList<TakeEvent>()
+    private var recording = false
+    private var recStart = 0L
+    private val takeHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val takeToken = Any()
+    private val takeDown = BooleanArray(128)
+    private var playingTake = false
+
+    private val recDefaultColor by lazy { btnRec.currentTextColor }
+
+    private fun startRec() {
+        recDefaultColor // remember the normal color before changing it
+        stopTake()
+        take.clear()
+        recording = true
+        recStart = android.os.SystemClock.uptimeMillis()
+        btnRec.text = "⏹ Stop rec"
+        btnRec.setTextColor(Color.rgb(255, 82, 82))
+        notesView.toast("● Recording")
+    }
+
+    private fun stopRec() {
+        recording = false
+        btnRec.text = "⏺ Rec"
+        btnRec.setTextColor(recDefaultColor)
+        // close notes still held
+        val held = (0..127).filter { userDown[it] }
+        held.forEach { take.add(TakeEvent(android.os.SystemClock.uptimeMillis() - recStart, false, it, 0)) }
+        notesView.toast(if (take.isEmpty()) "Nothing recorded" else "Recorded ${take.count { it.on }} notes")
+    }
+
+    private fun playTake() {
+        if (recording) stopRec()
+        if (take.isEmpty()) { notesView.toast("Record yourself first (⏺ Rec)"); return }
+        pause()
+        stopTake()
+        playingTake = true
+        val first = take.first().ms
+        val base = android.os.SystemClock.uptimeMillis() + 300
+        for (e in take) {
+            takeHandler.postAtTime({
+                if (e.on) { host.tutorialNoteOn(e.key, max(1, e.vel)); takeDown[e.key] = true }
+                else { host.tutorialNoteOff(e.key); takeDown[e.key] = false }
+                notesView.invalidate()
+            }, takeToken, base + e.ms - first)
+        }
+        takeHandler.postAtTime({ stopTake(); notesView.toast("End of recording") }, takeToken, base + take.last().ms - first + 600)
+        notesView.toast("▶ Playing your recording")
+    }
+
+    private fun stopTake() {
+        takeHandler.removeCallbacksAndMessages(takeToken)
+        if (playingTake) for (k in 0..127) if (takeDown[k]) { host.tutorialNoteOff(k); takeDown[k] = false }
+        playingTake = false
+        notesView.invalidate()
+    }
+
+    /** Saves the recording as a standard MIDI file (format 0). */
+    private fun saveTake() {
+        if (recording) stopRec()
+        if (take.isEmpty()) { notesView.toast("Record yourself first (⏺ Rec)"); return }
+        val out = java.io.ByteArrayOutputStream()
+        fun vlq(v: Int) { var n = v; val buf = ArrayList<Int>(); buf.add(n and 0x7F); n = n shr 7
+            while (n > 0) { buf.add(0, (n and 0x7F) or 0x80); n = n shr 7 }; buf.forEach { out.write(it) } }
+        // tempo 500000 us/quarter, 480 ticks/quarter -> 0.96 ticks per ms
+        out.write(0); out.write(0xFF); out.write(0x51); out.write(3); out.write(0x07); out.write(0xA1); out.write(0x20)
+        val first = take.first().ms
+        var last = 0
+        for (e in take) {
+            val tick = ((e.ms - first) * 0.96).toInt()
+            vlq(tick - last); last = tick
+            out.write(if (e.on) 0x90 else 0x80); out.write(e.key); out.write(if (e.on) max(1, e.vel) else 0)
+        }
+        vlq(0); out.write(0xFF); out.write(0x2F); out.write(0)
+        val trk = out.toByteArray()
+        val file = java.io.ByteArrayOutputStream()
+        file.write("MThd".toByteArray()); file.write(byteArrayOf(0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0.toByte()))
+        file.write("MTrk".toByteArray())
+        file.write(byteArrayOf((trk.size shr 24).toByte(), (trk.size shr 16).toByte(), (trk.size shr 8).toByte(), trk.size.toByte()))
+        file.write(trk)
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH.mm", java.util.Locale.US).format(java.util.Date())
+        host.tutorialSaveTake(file.toByteArray(), "My take - ${baseSong?.title ?: "song"} - $stamp")
+    }
 
     // ================================================================ auto speed & practice time
 
@@ -772,6 +999,98 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             postInvalidateOnAnimation()
         }
 
+
+        // ---- grand staff ------------------------------------------------------------------
+        private val diat = intArrayOf(0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6)
+        private val sharp = booleanArrayOf(false, true, false, true, false, false, true, false, true, false, true, false)
+        private val staffPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val clefPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.LEFT }
+        private val oval = RectF()
+
+        /** Diatonic step: C4 = 28, D4 = 29 … */
+        private fun stepOf(k: Int) = (k / 12 - 1) * 7 + diat[k % 12]
+
+        private fun drawStaff(c: Canvas, w: Float, h: Float) {
+            staffPaint.shader = null
+            staffPaint.color = Color.rgb(246, 243, 235) // paper
+            c.drawRect(0f, 0f, w, h, staffPaint)
+            val sp = h / 16f                       // distance between staff lines
+            val midY = h / 2f                      // middle C
+            fun y(step: Int) = midY - (step - 28) * sp / 2f
+            val left = sp * 4.5f
+            staffPaint.color = Color.rgb(60, 60, 70)
+            staffPaint.strokeWidth = max(1.5f, sp * 0.08f)
+            for (st in intArrayOf(30, 32, 34, 36, 38, 18, 20, 22, 24, 26)) c.drawLine(left - sp * 3.5f, y(st), w, y(st), staffPaint)
+            // brace line
+            c.drawRect(left - sp * 3.6f, y(38), left - sp * 3.45f, y(18), staffPaint)
+            // clefs
+            clefPaint.color = Color.rgb(40, 40, 50)
+            if (clefPaint.hasGlyph("\uD834\uDD1E")) {
+                clefPaint.textSize = sp * 6.2f
+                c.drawText("\uD834\uDD1E", left - sp * 3.3f, y(30) + sp * 1.4f, clefPaint)
+                clefPaint.textSize = sp * 3.2f
+                c.drawText("\uD834\uDD22", left - sp * 3.3f, y(24) + sp * 1.5f, clefPaint)
+            } else {
+                clefPaint.textSize = sp * 1.6f
+                clefPaint.isFakeBoldText = true
+                c.drawText("G", left - sp * 3.0f, y(32) + sp * 0.55f, clefPaint)
+                c.drawText("F", left - sp * 3.0f, y(24) + sp * 0.55f, clefPaint)
+            }
+            // playhead
+            val playX = left + (w - left) * 0.12f
+            staffPaint.color = Color.argb(140, 170, 120, 255)
+            c.drawRect(playX - 2f, y(42), playX + 2f, y(14), staffPaint)
+
+            val s = song ?: return
+            val window = 4.0
+            val pxs = ((w - playX) / window).toFloat()
+            for (n in s.notes) {
+                if (n.start > time + window) break
+                if (n.end < time - 0.6) continue
+                val x = playX + ((n.start - time) * pxs).toFloat()
+                if (x < left - sp) continue
+                val st = stepOf(n.key)
+                val ny = y(st)
+                // ledger lines
+                staffPaint.color = Color.rgb(60, 60, 70)
+                var l = 16
+                while (l >= st) { c.drawLine(x - sp, y(l), x + sp, y(l), staffPaint); l -= 2 }
+                l = 40
+                while (l <= st) { c.drawLine(x - sp, y(l), x + sp, y(l), staffPaint); l += 2 }
+                if (st == 28) c.drawLine(x - sp, y(28), x + sp, y(28), staffPaint)
+                // note color
+                val mine = isUserNote(n) || mode == Mode.WATCH
+                val col = when (n.state) {
+                    1 -> if (isUserNote(n)) Color.rgb(46, 160, 90) else handColor(n.hand)
+                    2 -> Color.rgb(220, 60, 60)
+                    3 -> Color.argb(90, 80, 80, 90)
+                    else -> if (n.hand == 0) Color.rgb(20, 120, 200) else Color.rgb(220, 120, 20)
+                }
+                // duration line
+                val xe = playX + ((n.end - time) * pxs).toFloat()
+                staffPaint.color = Color.argb(if (mine) 90 else 45, Color.red(col), Color.green(col), Color.blue(col))
+                c.drawRect(x, ny - sp * 0.18f, xe, ny + sp * 0.18f, staffPaint)
+                // notehead
+                staffPaint.color = if (mine) col else Color.argb(120, Color.red(col), Color.green(col), Color.blue(col))
+                c.save()
+                c.rotate(-20f, x, ny)
+                oval.set(x - sp * 0.62f, ny - sp * 0.45f, x + sp * 0.62f, ny + sp * 0.45f)
+                c.drawOval(oval, staffPaint)
+                c.restore()
+                if (sharp[n.key % 12]) {
+                    clefPaint.textSize = sp * 1.3f
+                    clefPaint.isFakeBoldText = true
+                    clefPaint.color = staffPaint.color
+                    c.drawText("#", x - sp * 1.9f, ny + sp * 0.45f, clefPaint)
+                }
+                if (noteNames != 0 && mine) {
+                    text.textSize = sp * 0.95f
+                    text.color = Color.rgb(90, 90, 110)
+                    c.drawText(name(n.key), x, ny - sp * 0.9f, text)
+                }
+            }
+        }
+
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             bgShader = LinearGradient(0f, 0f, 0f, h.toFloat(),
                 intArrayOf(Color.rgb(8, 8, 20), Color.rgb(22, 16, 40), Color.rgb(10, 10, 18)), null, Shader.TileMode.CLAMP)
@@ -797,7 +1116,8 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             val hitY = h - kbH
             lastHitY = hitY
             val secondsVisible = 3.0
-            val pps = hitY / secondsVisible
+            val staffH = if (showStaff) h * 0.36f else 0f
+            val pps = (hitY - staffH) / secondsVisible
 
             if (shake > 0f) shake = max(0f, shake - dt)
             val dx = if (shake > 0f) (rnd.nextFloat() - 0.5f) * 14f * (shake / 0.25f) else 0f
@@ -896,7 +1216,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
                     text.textSize = 44f
                     text.color = withAlpha(colGold, 230)
                     text.setShadowLayer(14f, 0f, 0f, withAlpha(colGold, 120))
-                    c.drawText(current, w - text.measureText(current) - 20f, 52f, text)
+                    c.drawText(current, w - text.measureText(current) - 20f, staffH + 52f, text)
                     text.clearShadowLayer()
                 }
                 text.textAlign = Paint.Align.CENTER
@@ -932,7 +1252,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
 
             fun activeColor(k: Int): Int? = when {
                 flashLeft[k] > 0f -> flashColor[k]
-                userDown[k] -> Color.rgb(179, 136, 255)
+                userDown[k] || takeDown[k] -> Color.rgb(179, 136, 255)
                 expected[k] -> colGold
                 lit[k] >= 0 -> handColor(lit[k])
                 else -> null
@@ -1012,6 +1332,19 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             for (k in 0..127) if (flashLeft[k] > 0f) flashLeft[k] = max(0f, flashLeft[k] - dt)
 
             c.restore()
+
+            // Scrolling grand staff (note reading)
+            if (showStaff) drawStaff(c, w, staffH)
+
+            // Verse counter
+            val verse = currentVerse()
+            if (verse > 0) {
+                text.textAlign = Paint.Align.LEFT
+                text.textSize = 30f
+                text.color = withAlpha(Color.WHITE, 220)
+                c.drawText("Verse $verse of $verses", 20f, staffH + 44f, text)
+                text.textAlign = Paint.Align.CENTER
+            }
 
             // Count-in numbers
             if (s != null && playing && time < 0 && countIn) {

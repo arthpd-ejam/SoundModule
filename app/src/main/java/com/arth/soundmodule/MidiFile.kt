@@ -7,8 +7,15 @@ class TutorialNote(
     val start: Double,
     val end: Double,
     val velocity: Int,
-    val hand: Int,
+    /** 0 = right, 1 = left (can be changed by the hand fixer) */
+    var hand: Int,
+    /** Source part in the file: track * 16 + channel */
+    val part: Int = 0,
 ) {
+    /** Hand as first assigned when the file was read (used to undo the hand fixer). */
+    val origHand: Int = hand
+    /** True when this note is the top voice (melody) at its start. */
+    var isMelody = false
     /** Pitch to play/show (may be moved by octaves to fit the player's keyboard). */
     var key = origKey
     /** 0 = pending, 1 = hit / played, 2 = missed, 3 = skipped (before a seek point) */
@@ -24,7 +31,40 @@ class TutorialSong(
     val notes: List<TutorialNote>,
     val beatSec: Double = 0.5,
     val beatsPerBar: Int = 4,
+    /** part id -> display name (track name / channel) */
+    val partNames: Map<Int, String> = emptyMap(),
 ) {
+    init { markMelody() }
+
+    /** Marks the highest-sounding note at each moment as melody. */
+    fun markMelody() {
+        val active = ArrayList<TutorialNote>()
+        for (n in notes) {
+            active.removeAll { it.end <= n.start + 0.03 }
+            n.isMelody = true
+            for (m in active) {
+                if (m.key > n.key) n.isMelody = false
+                else if (m.key < n.key && m.start > n.start - 0.03) m.isMelody = false
+            }
+            active.add(n)
+        }
+    }
+
+    /** Copy of this song played `times` times in a row (hymn verses), with one bar of rest between. */
+    fun repeated(times: Int): TutorialSong {
+        if (times <= 1) return this
+        val gap = beatSec * beatsPerBar
+        val span = duration + gap
+        val all = ArrayList<TutorialNote>(notes.size * times)
+        for (v in 0 until times) for (n in notes) {
+            all.add(TutorialNote(n.origKey, n.start + v * span, n.end + v * span, n.velocity, n.hand, n.part).also { it.isMelody = n.isMelody })
+        }
+        return TutorialSong(title, all, beatSec, beatsPerBar, partNames).also { it.verseSpan = span }
+    }
+
+    /** Length of one verse including the gap (only for repeated songs). */
+    var verseSpan = 0.0
+
     val duration: Double = notes.maxOfOrNull { it.end } ?: 0.0
     val minKey: Int get() = notes.minOfOrNull { it.key } ?: 60
     val maxKey: Int get() = notes.maxOfOrNull { it.key } ?: 72
@@ -50,7 +90,7 @@ object MidiFile {
         fun str(n: Int): String = String(b, p, n, Charsets.ISO_8859_1).also { p += n }
     }
 
-    private class RawNote(val track: Int, val key: Int, val vel: Int, val startTick: Long, var endTick: Long)
+    private class RawNote(val track: Int, val ch: Int, val key: Int, val vel: Int, val startTick: Long, var endTick: Long)
 
     fun parse(bytes: ByteArray, title: String): TutorialSong {
         val r = Reader(bytes)
@@ -109,7 +149,7 @@ object MidiFile {
                             if (ch == 9) continue // drums
                             val id2 = (ch shl 7) or d1
                             if (type == 0x90 && d2 > 0) {
-                                val n = RawNote(track, d1, d2, tick, -1)
+                                val n = RawNote(track, ch, d1, d2, tick, -1)
                                 open.getOrPut(id2) { ArrayDeque() }.addLast(n)
                                 raw.add(n)
                             } else if (type == 0x80 || type == 0x90) {
@@ -145,11 +185,17 @@ object MidiFile {
         val notes = raw.filter { it.endTick >= it.startTick }.map { n ->
             val s = secs(n.startTick)
             val e = maxOf(secs(n.endTick), s + 0.05)
-            TutorialNote(n.key, s, e, n.vel, hands(n))
+            TutorialNote(n.key, s, e, n.vel, hands(n), n.track * 16 + n.ch)
         }.sortedWith(compareBy({ it.start }, { it.key }))
+        val partNames = raw.map { it.track * 16 + it.ch }.distinct().sorted().associateWith { part ->
+            val tr = part / 16
+            val nm = names[tr]?.trim()?.takeIf { it.isNotEmpty() } ?: "Track ${tr + 1}"
+            val chans = raw.filter { it.track == tr }.map { it.ch }.distinct()
+            if (chans.size > 1) "$nm · ch ${part % 16 + 1}" else nm
+        }
         val firstTempo = sorted.lastOrNull { it.first == 0L }?.second ?: sorted.first().second
         val beatSec = firstTempo / 1e6 * 4.0 / tsDen
-        return TutorialSong(title, notes, beatSec, tsNum)
+        return TutorialSong(title, notes, beatSec, tsNum, partNames)
     }
 
     /** Decides which hand plays each note: by track name, else by track order, else by pitch. */

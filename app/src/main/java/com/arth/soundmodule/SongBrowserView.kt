@@ -37,6 +37,7 @@ class SongBrowserView(
     private val onPick: (LibrarySong) -> Unit,
     private val onOpenFile: () -> Unit,
     private val onClose: () -> Unit,
+    private val onNoteGame: () -> Unit = {},
 ) : LinearLayout(ctx) {
 
     private var all = listOf<LibrarySong>()
@@ -116,6 +117,9 @@ class SongBrowserView(
         header.addView(search, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         statsText.apply { setTextColor(Color.rgb(255, 202, 40)); textSize = 13f; setPadding(dpi(12f), 0, dpi(4f), 0) }
         header.addView(statsText)
+        header.addView(pill("🎯 Note game", Color.rgb(255, 202, 40), filled = false) { onNoteGame() }.apply {
+            (layoutParams as? MarginLayoutParams)?.leftMargin = dpi(10f)
+        })
         header.addView(pill("+ Open MIDI file", CYAN, filled = false) { onOpenFile() }.apply {
             (layoutParams as? MarginLayoutParams)?.leftMargin = dpi(10f)
         })

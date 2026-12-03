@@ -204,6 +204,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (gameOpen) { closeNoteGame(); return }
         if (setupOpen) { closeSetup(); return }
         if (settingsOpen) { closeSettings(); return }
         if (LEARN_ONLY && !browserOpen) { finish(); return }
@@ -499,7 +500,8 @@ class MainActivity : Activity() {
                 val out = mapVelocity(d2)
                 NativeEngine.noteOn(k, out)
                 showLastNote(k, d2, out)
-                if (tutorialOpen) main.post { tutorial.userNoteOn(d1) }
+                if (gameOpen) main.post { noteGame?.onKey(d1) }
+                else if (tutorialOpen) main.post { tutorial.userNoteOn(d1, out) }
             }
             0x80 -> releaseKey(d1)
             0xB0 -> NativeEngine.control(d1, d2)
@@ -780,6 +782,55 @@ class MainActivity : Activity() {
 
 
 
+
+    // ---------------------------------------------------------------- note reading game & saving recordings
+
+    private var noteGame: NoteGameView? = null
+    @Volatile private var gameOpen = false
+
+    private fun openNoteGame() {
+        val g = noteGame ?: NoteGameView(this, prefs,
+            playNote = { k -> NativeEngine.noteOn(k, 90); main.postDelayed({ NativeEngine.noteOff(k) }, 700) },
+            onClose = { closeNoteGame() }).also {
+            noteGame = it
+            rootFrame.addView(it)
+        }
+        g.visibility = View.VISIBLE
+        g.bringToFront()
+        gameOpen = true
+        g.start()
+    }
+
+    private fun closeNoteGame() {
+        gameOpen = false
+        noteGame?.visibility = View.GONE
+    }
+
+    /** Saves a recording to Downloads (Android 10+) and to "My files" so it can be opened as a lesson. */
+    private fun saveTake(midi: ByteArray, title: String) {
+        val safe = title.replace(Regex("[^A-Za-z0-9._ ()-]"), "_") + ".mid"
+        var where = ""
+        try {
+            File(midiDir(), safe).writeBytes(midi)
+            where = "My files"
+        } catch (_: Exception) {}
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, safe)
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "audio/midi")
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Yohan's Piano App")
+                }
+                val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    contentResolver.openOutputStream(uri)?.use { it.write(midi) }
+                    where += (if (where.isEmpty()) "" else " and ") + "Downloads/Yohan's Piano App"
+                }
+            } catch (_: Exception) {}
+        }
+        Toast.makeText(this, if (where.isEmpty()) "Couldn't save the recording" else "Saved to $where", Toast.LENGTH_LONG).show()
+    }
+
     // ---------------------------------------------------------------- keyboard setup & test page
 
     private var setupView: KeyboardSetupView? = null
@@ -959,6 +1010,8 @@ class MainActivity : Activity() {
         override fun tutorialChooseSong() = chooseTutorialSong()
         override fun tutorialOpenSettings() = openSettings()
         override fun tutorialOpenKeyboardSetup() = openSetup()
+        override fun tutorialNoteGame() = openNoteGame()
+        override fun tutorialSaveTake(midi: ByteArray, title: String) = saveTake(midi, title)
         override fun tutorialFx(kind: Int) = NativeEngine.playFx(kind)
         override fun tutorialPrefs(): SharedPreferences = prefs
     }
@@ -1077,6 +1130,7 @@ class MainActivity : Activity() {
             onPick = { s -> if (loadTutorialSong(s.key)) closeBrowser() },
             onOpenFile = { pickMidi() },
             onClose = { closeBrowser() },
+            onNoteGame = { closeBrowser(); openNoteGame() },
         ).also {
             browser = it
             rootFrame.addView(it)
