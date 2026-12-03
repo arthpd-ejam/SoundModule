@@ -51,15 +51,16 @@ class SongBrowserView(
     private val levelChips = linkedMapOf(
         "all" to "All levels", "easy" to "● Easy", "medium" to "● Medium", "hard" to "● Hard",
     )
-    private val categories = listOf("All", "Recent", "Kids & Folk", "Classical", "Hymns & Gospel", "My files")
+    private val categories = listOf("All", "Recent", "Exercises", "Kids & Folk", "Classical", "Hymns & Gospel", "My files")
     private val categoryIcons = mapOf(
-        "All" to "", "Recent" to "⭐ ", "Kids & Folk" to "🧸 ", "Classical" to "🎼 ",
+        "All" to "", "Recent" to "⭐ ", "Exercises" to "🎯 ", "Kids & Folk" to "🧸 ", "Classical" to "🎼 ",
         "Hymns & Gospel" to "⛪ ", "My files" to "📁 ",
     )
 
     private val levelRow = LinearLayout(ctx).apply { orientation = HORIZONTAL }
     private val categoryRow = LinearLayout(ctx).apply { orientation = HORIZONTAL }
     private val countText = TextView(ctx)
+    private val statsText = TextView(ctx)
     private val emptyText = TextView(ctx)
     private val grid = GridView(ctx)
     private val adapter = Adapter()
@@ -113,6 +114,8 @@ class SongBrowserView(
             })
         }
         header.addView(search, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        statsText.apply { setTextColor(Color.rgb(255, 202, 40)); textSize = 13f; setPadding(dpi(12f), 0, dpi(4f), 0) }
+        header.addView(statsText)
         header.addView(pill("+ Open MIDI file", CYAN, filled = false) { onOpenFile() }.apply {
             (layoutParams as? MarginLayoutParams)?.leftMargin = dpi(10f)
         })
@@ -155,8 +158,9 @@ class SongBrowserView(
         buildChips()
     }
 
-    fun show(songs: List<LibrarySong>, recentKeys: List<String>, current: String?, bestStars: Map<String, Int> = emptyMap()) {
+    fun show(songs: List<LibrarySong>, recentKeys: List<String>, current: String?, bestStars: Map<String, Int> = emptyMap(), stats: String = "") {
         best = bestStars
+        statsText.text = stats
         all = songs
         recent = recentKeys
         currentKey = current

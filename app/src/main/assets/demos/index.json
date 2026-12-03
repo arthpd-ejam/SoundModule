@@ -7,6 +7,41 @@
   "level": "easy"
  },
  {
+  "file": "easy/C Major Scale - Left Hand.mid",
+  "title": "C Major Scale - Left Hand",
+  "composer": "Practice exercise",
+  "category": "Exercises",
+  "level": "easy"
+ },
+ {
+  "file": "easy/C Major Scale - Right Hand.mid",
+  "title": "C Major Scale - Right Hand",
+  "composer": "Practice exercise",
+  "category": "Exercises",
+  "level": "easy"
+ },
+ {
+  "file": "easy/C Position - Hands Together.mid",
+  "title": "C Position - Hands Together",
+  "composer": "Practice exercise",
+  "category": "Exercises",
+  "level": "easy"
+ },
+ {
+  "file": "easy/C Position - Left Hand.mid",
+  "title": "C Position - Left Hand",
+  "composer": "Practice exercise",
+  "category": "Exercises",
+  "level": "easy"
+ },
+ {
+  "file": "easy/C Position - Right Hand.mid",
+  "title": "C Position - Right Hand",
+  "composer": "Practice exercise",
+  "category": "Exercises",
+  "level": "easy"
+ },
+ {
   "file": "easy/Frere Jacques.mid",
   "title": "Frere Jacques",
   "composer": "Traditional",
@@ -63,6 +98,20 @@
   "level": "easy"
  },
  {
+  "file": "medium/Broken Chords in C.mid",
+  "title": "Broken Chords in C",
+  "composer": "Practice exercise",
+  "category": "Exercises",
+  "level": "medium"
+ },
+ {
+  "file": "medium/C Major Scale - Hands Together.mid",
+  "title": "C Major Scale - Hands Together",
+  "composer": "Practice exercise",
+  "category": "Exercises",
+  "level": "medium"
+ },
+ {
   "file": "medium/Canon in D - theme (Pachelbel).mid",
   "title": "Canon in D - theme (Pachelbel)",
   "composer": "Johann Pachelbel",
@@ -70,10 +119,31 @@
   "level": "medium"
  },
  {
+  "file": "medium/Chords I-IV-V-I in C.mid",
+  "title": "Chords I-IV-V-I in C",
+  "composer": "Practice exercise",
+  "category": "Exercises",
+  "level": "medium"
+ },
+ {
+  "file": "medium/F Major Scale - Hands Together.mid",
+  "title": "F Major Scale - Hands Together",
+  "composer": "Practice exercise",
+  "category": "Exercises",
+  "level": "medium"
+ },
+ {
   "file": "medium/Fur Elise - opening (Beethoven).mid",
   "title": "Fur Elise - opening (Beethoven)",
   "composer": "Ludwig van Beethoven",
   "category": "Classical",
+  "level": "medium"
+ },
+ {
+  "file": "medium/G Major Scale - Hands Together.mid",
+  "title": "G Major Scale - Hands Together",
+  "composer": "Practice exercise",
+  "category": "Exercises",
   "level": "medium"
  },
  {
@@ -96,6 +166,27 @@
   "composer": "Christian Petzold",
   "category": "Classical",
   "level": "medium"
+ },
+ {
+  "file": "hard/Arpeggios C F G - 2 Octaves.mid",
+  "title": "Arpeggios C F G - 2 Octaves",
+  "composer": "Practice exercise",
+  "category": "Exercises",
+  "level": "hard"
+ },
+ {
+  "file": "hard/C Major Scale - 2 Octaves Hands Together.mid",
+  "title": "C Major Scale - 2 Octaves Hands Together",
+  "composer": "Practice exercise",
+  "category": "Exercises",
+  "level": "hard"
+ },
+ {
+  "file": "hard/Chromatic Scale - Right Hand.mid",
+  "title": "Chromatic Scale - Right Hand",
+  "composer": "Practice exercise",
+  "category": "Exercises",
+  "level": "hard"
  },
  {
   "file": "hard/Ode to Joy - full with chords (Beethoven).mid",

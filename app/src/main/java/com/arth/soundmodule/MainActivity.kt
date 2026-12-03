@@ -113,6 +113,7 @@ class MainActivity : Activity() {
         midiCount.incrementAndGet()
         lastRaw = sb.toString().trim()
         postMonitor()
+        if (setupOpen) { val r = lastRaw; main.post { setupView?.onRaw(r) } }
     }
 
     // ---------------------------------------------------------------- USB direct mode
@@ -194,11 +195,16 @@ class MainActivity : Activity() {
             content.visibility = View.GONE
             setTranspose(0)
             openTutorial()
+            if (!prefs.getBoolean("setupSeen", false)) {
+                prefs.edit().putBoolean("setupSeen", true).apply()
+                main.postDelayed({ closeBrowser(); openSetup() }, 600)
+            }
         }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (setupOpen) { closeSetup(); return }
         if (settingsOpen) { closeSettings(); return }
         if (LEARN_ONLY && !browserOpen) { finish(); return }
         if (browserOpen) {
@@ -484,6 +490,8 @@ class MainActivity : Activity() {
 
     /** Called on the MIDI thread. Every keyboard channel plays the selected sound. */
     private fun handleMidi(status: Int, d1: Int, d2: Int) {
+        if (setupOpen) main.post { setupView?.onMidi(status, d1, d2) }
+        if (tutorialOpen && (status and 0xF0) == 0xB0) main.post { tutorial.userControl(d1, d2) }
         when (status and 0xF0) {
             0x90 -> if (d2 == 0) releaseKey(d1) else {
                 val k = (d1 + transpose).coerceIn(0, 127)
@@ -533,7 +541,7 @@ class MainActivity : Activity() {
     private fun renderKeyboard() {
         tvKeyboard.text = if (showDetails) keyboardFull else shortKeyboard(keyboardFull)
         val short = shortKeyboard(keyboardFull).lines().first().removePrefix("Keyboard: ")
-        val connected = openMidi.isNotEmpty() || (usbDirectOn && usbDirectStatus?.contains("✓") == true)
+        val connected = isKeyboardConnected()
         if (::tutorial.isInitialized) tutorial.setKeyboardStatus(if (connected) short else "No keyboard", connected)
         settingsKeyboardStatus?.text = short
     }
@@ -771,6 +779,83 @@ class MainActivity : Activity() {
 
 
 
+
+    // ---------------------------------------------------------------- keyboard setup & test page
+
+    private var setupView: KeyboardSetupView? = null
+    @Volatile private var setupOpen = false
+
+    private fun isKeyboardConnected() =
+        openMidi.isNotEmpty() || (usbDirectOn && usbDirectStatus?.contains("✓") == true)
+
+    private val setupTick = object : Runnable {
+        override fun run() {
+            if (!setupOpen) return
+            setupView?.refresh()
+            main.postDelayed(this, 800)
+        }
+    }
+
+    private val setupHost = object : KeyboardSetupView.Host {
+        override fun setupStatus() = shortKeyboard(keyboardFull).lines().first().removePrefix("Keyboard: ")
+            .removePrefix("USB direct: ")
+        override fun setupConnected() = isKeyboardConnected()
+        override fun setupUsbDirect() = usbDirectOn
+        override fun setupSetUsbDirect(on: Boolean) = setUsbDirect(on)
+        override fun setupBluetooth() = onBluetoothClicked()
+        override fun setupReconnect() {
+            if (usbDirectOn) { usbDirect?.stop(); usbDirect?.start() } else { closeMidi(); connectAll() }
+        }
+        override fun setupBluetoothConnected() = openMidi.values.any { it.device.info.type == MidiDeviceInfo.TYPE_BLUETOOTH }
+        override fun setupDevicesSeen(): Int {
+            val usb = (getSystemService(Context.USB_SERVICE) as? android.hardware.usb.UsbManager)?.deviceList?.size ?: 0
+            return allDevices().size + usb
+        }
+        override fun setupVelocityMode() = velocityMode
+        override fun setupSetVelocityMode(mode: Int) { velocityMode = mode; prefs.edit().putInt("velocityMode", mode).apply() }
+        override fun setupKeyboardSize() = prefs.getInt("kbSize", 61)
+        override fun setupSetKeyboardSize(size: Int) { prefs.edit().putInt("kbSize", size).apply(); tutorial.applySettings() }
+        override fun setupDiagnostics(): String {
+            val usbMgr = getSystemService(Context.USB_SERVICE) as? android.hardware.usb.UsbManager
+            val usbList = usbMgr?.deviceList?.values?.joinToString("; ") {
+                "%s %04X:%04X".format(it.productName ?: "?", it.vendorId, it.productId)
+            } ?: "-"
+            val midiList = allDevices().joinToString("; ") { "${deviceName(it)} (type ${it.type}, out ${it.outputPortCount})" }
+            val ver = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "?" }
+            return "Yohan's Piano App $ver\n" +
+                "Device: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
+                "Status: ${keyboardFull.replace("\n", " | ")}\n" +
+                "USB direct: $usbDirectOn / ${usbDirectStatus ?: "-"}\n" +
+                "USB devices: $usbList\n" +
+                "Android MIDI devices: $midiList\n" +
+                "Open: ${openMidi.values.joinToString { it.name }}\n" +
+                "MIDI messages: ${midiCount.get()} last: $lastRaw\n" +
+                "${NativeEngine.audioInfo()}\n" +
+                "Velocity mode ${velocityMode}, keyboard ${prefs.getInt("kbSize", 61)} keys"
+        }
+        override fun setupClose() = closeSetup()
+    }
+
+    private fun openSetup() {
+        val v = setupView ?: KeyboardSetupView(this, setupHost).also {
+            setupView = it
+            rootFrame.addView(it)
+        }
+        v.bringToFront()
+        v.visibility = View.VISIBLE
+        setupOpen = true
+        v.refresh()
+        main.removeCallbacks(setupTick)
+        main.post(setupTick)
+    }
+
+    private fun closeSetup() {
+        setupOpen = false
+        setupView?.visibility = View.GONE
+        main.removeCallbacks(setupTick)
+        if (::tutorial.isInitialized) tutorial.applySettings()
+    }
+
     // ---------------------------------------------------------------- Learn-only app: settings
 
     private val LEARN_ONLY = true
@@ -803,7 +888,7 @@ class MainActivity : Activity() {
         v.clear()
         v.section("Keyboard")
         settingsKeyboardStatus = v.status("Connection", shortKeyboard(keyboardFull).lines().first().removePrefix("Keyboard: "),
-            listOf("Bluetooth…" to { onBluetoothClicked() }))
+            listOf("Test & setup…" to { closeSettings(); openSetup() }, "Bluetooth…" to { onBluetoothClicked() }))
         v.toggle("USB direct", usbDirectOn) { setUsbDirect(it) }
         v.note("Keep on for USB keyboards like the GMB BX1. Turn off only if your USB keyboard stops working.")
         val sizes = listOf(49, 61, 76, 88)
@@ -842,7 +927,15 @@ class MainActivity : Activity() {
         v.toggle("Metronome", prefs.getBoolean("metronome", false)) {
             prefs.edit().putBoolean("metronome", it).apply(); tutorial.applySettings()
         }
+        v.toggle("Chord names", prefs.getBoolean("chordNames", true)) {
+            prefs.edit().putBoolean("chordNames", it).apply(); tutorial.applySettings()
+        }
+        v.toggle("On-screen keys", prefs.getBoolean("touchKeys", false)) {
+            prefs.edit().putBoolean("touchKeys", it).apply(); tutorial.applySettings()
+        }
+        v.note("Tap the on-screen keyboard to play when no MIDI keyboard is connected.")
         v.visibility = View.VISIBLE
+        v.bringToFront()
     }
 
     private fun closeSettings() {
@@ -865,6 +958,7 @@ class MainActivity : Activity() {
             NativeEngine.noteOff((key + transpose).coerceIn(0, 127))
         override fun tutorialChooseSong() = chooseTutorialSong()
         override fun tutorialOpenSettings() = openSettings()
+        override fun tutorialOpenKeyboardSetup() = openSetup()
         override fun tutorialFx(kind: Int) = NativeEngine.playFx(kind)
         override fun tutorialPrefs(): SharedPreferences = prefs
     }
@@ -988,9 +1082,28 @@ class MainActivity : Activity() {
             rootFrame.addView(it)
         }
         b.visibility = View.VISIBLE
+        b.bringToFront()
         val songs = librarySongs()
         val best = songs.associate { it.key to prefs.getInt("bestStars:${it.key}", -1) }.filterValues { it >= 0 }
-        b.show(songs, recentKeys(), tutorialMidiKey, best)
+        b.show(songs, recentKeys(), tutorialMidiKey, best, practiceStats())
+    }
+
+    /** "🔥 3-day streak · 12 min today · 4.2 h total" */
+    private fun practiceStats(): String {
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        val cal = java.util.Calendar.getInstance()
+        val today = prefs.getInt("practice:" + fmt.format(cal.time), 0)
+        var streak = if (today >= 60) 1 else 0
+        while (true) {
+            cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+            if (prefs.getInt("practice:" + fmt.format(cal.time), 0) >= 60) streak++ else break
+        }
+        val total = prefs.getInt("practiceTotal", 0)
+        val parts = mutableListOf<String>()
+        if (streak > 0) parts.add("🔥 $streak-day streak")
+        parts.add("${today / 60} min today")
+        parts.add(if (total >= 3600) "%.1f h total".format(total / 3600.0) else "${total / 60} min total")
+        return parts.joinToString("  ·  ")
     }
 
     private fun closeBrowser() {

@@ -38,6 +38,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         fun tutorialNoteOff(key: Int)
         fun tutorialChooseSong()
         fun tutorialOpenSettings()
+        fun tutorialOpenKeyboardSetup()
         fun tutorialFx(kind: Int)
         fun tutorialPrefs(): SharedPreferences
     }
@@ -46,6 +47,10 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
 
     private val hands = listOf("Both hands", "Right hand", "Left hand")
     private val speeds = listOf(1.0, 0.75, 0.5, 0.25)
+    /** speedIdx == speeds.size means "Auto": starts slow and speeds up after clean passes. */
+    private var autoSpeed = 0.5
+    private val isAuto get() = speedIdx == speeds.size
+    private fun speed() = if (isAuto) autoSpeed else speeds[speedIdx]
     private val prefs get() = host.tutorialPrefs()
 
     // ---- song + transport
@@ -65,6 +70,8 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
     private val userDown = BooleanArray(128)
     private var lastBeat = Long.MIN_VALUE
 
+    private var chords = listOf<Pair<Double, String>>()
+
     // ---- loop
     private var loopA = -1.0
     private var loopB = -1.0
@@ -79,6 +86,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
     private var timingSum = 0.0
     private var timingCount = 0
     private var perfects = 0
+    private var wrongThisPass = 0
 
     // ---- settings (see applySettings)
     private var kbSize = 61
@@ -88,6 +96,9 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
     private var countIn = true
     private var metronome = false
     private var fxOn = true
+    private var touchKeys = false
+    private var chordNames = true
+    private var sustainDown = false
 
     // ---- views
     private val btnPlay: Button
@@ -127,7 +138,11 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         button("⟲") { restart() }
         btnMode = button("") { mode = Mode.values()[(mode.ordinal + 1) % Mode.values().size]; restart() }
         btnHands = button("") { handIdx = (handIdx + 1) % hands.size; restart() }
-        btnSpeed = button("") { speedIdx = (speedIdx + 1) % speeds.size; updateLabels() }
+        btnSpeed = button("") {
+            speedIdx = (speedIdx + 1) % (speeds.size + 1)
+            if (isAuto) autoSpeed = 0.5
+            updateLabels()
+        }
         button("A") { setLoopPoint(true) }
         button("B") { setLoopPoint(false) }
         btnLoop = button("") { loopA = -1.0; loopB = -1.0; updateLabels(); progress.invalidate() }
@@ -142,7 +157,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         tvKeyboard = TextView(ctx).apply {
             textSize = 13f
             setPadding(dp(10f).toInt(), dp(4f).toInt(), dp(10f).toInt(), dp(4f).toInt())
-            setOnClickListener { pause(); host.tutorialOpenSettings() }
+            setOnClickListener { pause(); host.tutorialOpenKeyboardSetup() }
         }
         bar.addView(tvKeyboard)
 
@@ -170,6 +185,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         loopA = -1.0; loopB = -1.0
         leadIn = -max(2.0, s.beatsPerBar * s.beatSec)
         applyFold()
+        chords = Chords.detect(s)
         restart()
     }
 
@@ -182,6 +198,8 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         countIn = prefs.getBoolean("countIn", true)
         metronome = prefs.getBoolean("metronome", false)
         fxOn = prefs.getBoolean("fxSounds", true)
+        touchKeys = prefs.getBoolean("touchKeys", false)
+        chordNames = prefs.getBoolean("chordNames", true)
         applyFold()
         updateLabels()
         notesView.invalidate()
@@ -228,6 +246,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             if (fxOn) host.tutorialFx(if (combo >= 5 && combo % 5 == 0) 3 else 1)
         } else if (time > leadIn || playing) {
             wrong++
+            wrongThisPass++
             combo = 0
             notesView.wrong(key)
             if (fxOn) host.tutorialFx(2)
@@ -235,6 +254,11 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         if (!playing && mode == Mode.WAIT) play()
         updateLabels()
         notesView.invalidate()
+    }
+
+    /** Control changes from the keyboard (sustain pedal shown on screen). */
+    fun userControl(cc: Int, value: Int) {
+        if (cc == 64) { sustainDown = value >= 64; notesView.invalidate() }
     }
 
     fun userNoteOff(key: Int) {
@@ -367,7 +391,8 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             if (!playing) return
             val dt = if (lastFrameNs == 0L) 0.0 else min(0.1, (nowNs - lastFrameNs) / 1e9)
             lastFrameNs = nowNs
-            step(dt * speeds[speedIdx])
+            step(dt * speed())
+            addPracticeTime(dt)
             notesView.invalidate()
             progress.invalidate()
             if (playing) Choreographer.getInstance().postFrameCallback(this)
@@ -380,6 +405,12 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
 
         // A–B loop: jump back with a short lead-in.
         if (loopOn && t >= loopB) {
+            if (isAuto && mode != Mode.WATCH) {
+                val pass = s.notes.filter { isUserNote(it) && it.start >= loopA && it.start < loopB }
+                val ok = pass.count { it.state == 1 }
+                if (pass.isNotEmpty() && ok.toDouble() / pass.size >= 0.9 && wrongThisPass <= pass.size / 10) bumpAutoSpeed()
+            }
+            wrongThisPass = 0
             seekTo(loopA - min(2.0, s.beatsPerBar * s.beatSec), keepStats = true)
             return
         }
@@ -437,7 +468,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         btnPlay.text = if (playing) "❚❚ Pause" else "▶ Play"
         btnMode.text = mode.label
         btnHands.text = hands[handIdx]
-        btnSpeed.text = "${(speeds[speedIdx] * 100).toInt()}%"
+        btnSpeed.text = if (isAuto) "Auto ${(autoSpeed * 100).toInt()}%" else "${(speeds[speedIdx] * 100).toInt()}%"
         btnLoop.text = if (loopOn) "🔁 Loop on" else if (loopA >= 0) "🔁 A set" else "🔁 Off"
         btnMetro.text = if (metronome) "🥁 On" else "🥁 Off"
         val s = song
@@ -447,6 +478,29 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             else -> "✓ $hits / ${totalUserNotes()}" + (if (mode == Mode.PLAY_ALONG) "   ✗ $misses" else "") +
                 (if (combo >= 3) "   🔥$combo" else "")
         }
+    }
+
+
+    // ================================================================ auto speed & practice time
+
+    private fun bumpAutoSpeed() {
+        if (autoSpeed >= 1.0) return
+        autoSpeed = min(1.0, autoSpeed + 0.1)
+        notesView.toast("⏩ Speed ${(autoSpeed * 100).toInt()}%")
+        updateLabels()
+    }
+
+    private var unsavedPractice = 0.0
+    private fun addPracticeTime(dt: Double) {
+        unsavedPractice += dt
+        if (unsavedPractice < 5.0) return
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val today = prefs.getInt("practice:$day", 0) + unsavedPractice.toInt()
+        prefs.edit()
+            .putInt("practice:$day", today)
+            .putInt("practiceTotal", prefs.getInt("practiceTotal", 0) + unsavedPractice.toInt())
+            .apply()
+        unsavedPractice = 0.0
     }
 
     // ================================================================ results
@@ -502,7 +556,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         }
         // Best result per song
         val key = songKey
-        if (key != null && !loopOn && handIdx == 0 && speedIdx == 0) {
+        if (key != null && !loopOn && handIdx == 0 && speed() >= 0.999) {
             val prevStars = prefs.getInt("bestStars:$key", -1)
             val prevAcc = prefs.getInt("bestAcc:$key", -1)
             val accPct = (acc * 100).toInt()
@@ -512,6 +566,10 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             } else lines.add("Best: $prevAcc%  " + "★".repeat(max(0, prevStars)))
         } else if (key != null) {
             lines.add("Play both hands at 100% without a loop to save a best score")
+        }
+        if (isAuto) {
+            if (acc >= 0.9 && autoSpeed < 1.0) { bumpAutoSpeed(); lines.add("⏩ Speed up! Next try at ${(autoSpeed * 100).toInt()}%") }
+            else if (acc < 0.9) lines.add("Auto speed stays at ${(autoSpeed * 100).toInt()}% until you reach 90%")
         }
         tvResultBody.text = lines.joinToString("\n")
         results.visibility = View.VISIBLE
@@ -639,6 +697,59 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
 
         fun missed() = showPopup("Miss", colMiss)
 
+        fun toast(t: String) = showPopup(t, Color.rgb(41, 182, 246))
+
+        // ---- geometry from the last frame (for the touch keyboard)
+        private var gLo = 36
+        private var gHi = 96
+        private var gWw = 1f
+        private var gHitY = 0f
+        private var gKbH = 0f
+        private val gKeyX = FloatArray(130)
+        private val pointerKeys = android.util.SparseIntArray()
+
+        private fun keyAt(x: Float, y: Float): Int {
+            if (y < gHitY) return -1
+            if (y < gHitY + gKbH * 0.62f) {
+                for (k in gLo..gHi) if (isBlack(k) && x >= gKeyX[k] && x <= gKeyX[k] + gWw * 0.6f) return k
+            }
+            for (k in gLo..gHi) if (!isBlack(k) && x >= gKeyX[k] && x < gKeyX[k] + gWw) return k
+            return -1
+        }
+
+        private fun touchOn(id: Int, key: Int) {
+            if (key < 0) return
+            pointerKeys.put(id, key)
+            host.tutorialNoteOn(key, 100)
+            userNoteOn(key)
+        }
+
+        private fun touchOff(id: Int) {
+            val key = pointerKeys.get(id, -1)
+            pointerKeys.delete(id)
+            if (key >= 0) { host.tutorialNoteOff(key); userNoteOff(key) }
+        }
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (!touchKeys) return false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                    val i = e.actionIndex
+                    touchOn(e.getPointerId(i), keyAt(e.getX(i), e.getY(i)))
+                }
+                MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
+                    val id = e.getPointerId(i)
+                    val k = keyAt(e.getX(i), e.getY(i))
+                    if (k != pointerKeys.get(id, -1)) { touchOff(id); touchOn(id, k) }
+                }
+                MotionEvent.ACTION_POINTER_UP -> touchOff(e.getPointerId(e.actionIndex))
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    for (j in pointerKeys.size() - 1 downTo 0) touchOff(pointerKeys.keyAt(j))
+                }
+            }
+            return true
+        }
+
         private fun showPopup(t: String, c: Int) { popup = t; popupColor = c; popupLeft = 0.7f; postInvalidateOnAnimation() }
 
         private fun flash(key: Int, color: Int) {
@@ -702,7 +813,8 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             for (k in lo..hi) { whiteIndex[k] = wi; if (!isBlack(k)) wi++ }
             fun keyX(k: Int): Float = if (!isBlack(k)) whiteIndex[k] * ww else whiteIndex[k] * ww - ww * 0.3f
             fun keyW(k: Int): Float = if (!isBlack(k)) ww else ww * 0.6f
-            for (k in lo..hi) lastKeyCenter[k] = keyX(k) + keyW(k) / 2
+            for (k in lo..hi) { lastKeyCenter[k] = keyX(k) + keyW(k) / 2; gKeyX[k] = keyX(k) }
+            gLo = lo; gHi = hi; gWw = ww; gHitY = hitY; gKbH = kbH
 
             for (k in lo..hi) {
                 if (k % 12 == 0) { paint.color = Color.argb(45, 140, 160, 255); c.drawRect(keyX(k), 0f, keyX(k) + 1.5f, hitY, paint) }
@@ -762,6 +874,48 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
                         c.drawText(if (n.key > n.origKey) "▲" else "▼", rect.centerX(), rect.top + text.textSize + 2f, text)
                     }
                 }
+            }
+
+            // Chord names: a tag where each chord starts, and the current chord at top-left.
+            if (chordNames && chords.isNotEmpty()) {
+                text.textAlign = Paint.Align.LEFT
+                var current: String? = null
+                for ((ct, nm) in chords) {
+                    if (ct <= time) current = nm
+                    if (ct < time - 0.2 || ct > time + secondsVisible) continue
+                    val y = (hitY - (ct - time) * pps).toFloat()
+                    text.textSize = 26f
+                    val tw = text.measureText(nm)
+                    rect.set(8f, y - 34f, 8f + tw + 20f, y - 4f)
+                    paint.color = Color.argb(170, 40, 37, 70)
+                    c.drawRoundRect(rect, 10f, 10f, paint)
+                    text.color = colGold
+                    c.drawText(nm, 18f, y - 11f, text)
+                }
+                if (current != null) {
+                    text.textSize = 44f
+                    text.color = withAlpha(colGold, 230)
+                    text.setShadowLayer(14f, 0f, 0f, withAlpha(colGold, 120))
+                    c.drawText(current, w - text.measureText(current) - 20f, 52f, text)
+                    text.clearShadowLayer()
+                }
+                text.textAlign = Paint.Align.CENTER
+            }
+
+            // Sustain pedal indicator
+            if (sustainDown) {
+                text.textAlign = Paint.Align.LEFT
+                text.textSize = 24f
+                val label = "PEDAL ▼"
+                val tw = text.measureText(label)
+                rect.set(12f, hitY - 48f, 12f + tw + 24f, hitY - 12f)
+                paint.color = Color.rgb(179, 136, 255)
+                paint.setShadowLayer(14f, 0f, 0f, Color.rgb(179, 136, 255))
+                c.drawRoundRect(rect, 12f, 12f, paint)
+                paint.clearShadowLayer()
+                text.color = Color.rgb(20, 16, 40)
+                c.drawText(label, 24f, hitY - 21f, text)
+                text.textAlign = Paint.Align.CENTER
             }
 
             val lit = IntArray(130) { -1 }

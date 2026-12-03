@@ -302,6 +302,63 @@ def joy_to_the_world():
     write("medium", "Joy to the World (Hymn)", 100, S(rh), S(lh, vel=55))
 
 
+# ================================================================ EXERCISES
+
+def scale(root_name, octaves=1, sharps_flats=None):
+    """Major scale keys from root up `octaves` and back down."""
+    steps = [2, 2, 1, 2, 2, 2, 1]
+    k = n(root_name)
+    up = [k]
+    for o in range(octaves):
+        for st in steps:
+            k += st
+            up.append(k)
+    return up + up[-2::-1]
+
+
+def keys_to_notes(keys, beats=1.0, start=0.0, vel=80):
+    return [(start + i * beats, beats, k, vel) for i, k in enumerate(keys)]
+
+
+def exercises():
+    five = [n(x) for x in ["C4", "D4", "E4", "F4", "G4", "F4", "E4", "D4"]] * 2 + [n("C4")]
+    five_l = [k - 12 for k in five]
+    write("easy", "C Position - Right Hand", 90, keys_to_notes(five), [])
+    write("easy", "C Position - Left Hand", 90, [], keys_to_notes(five_l, vel=75))
+    write("easy", "C Position - Hands Together", 90, keys_to_notes(five), keys_to_notes(five_l, vel=70))
+
+    c = scale("C4")
+    write("easy", "C Major Scale - Right Hand", 90, keys_to_notes(c), [])
+    write("easy", "C Major Scale - Left Hand", 90, [], keys_to_notes([k - 12 for k in c], vel=75))
+    write("medium", "C Major Scale - Hands Together", 100, keys_to_notes(c), keys_to_notes([k - 12 for k in c], vel=70))
+    g = scale("G3")
+    write("medium", "G Major Scale - Hands Together", 100, keys_to_notes([k + 12 for k in g]), keys_to_notes(g, vel=70))
+    f = scale("F4")
+    write("medium", "F Major Scale - Hands Together", 100, keys_to_notes(f), keys_to_notes([k - 12 for k in f], vel=70))
+
+    # I - IV - V - I in C, smooth voice leading, twice
+    rh = S("(C4,E4,G4):4 (C4,F4,A4):4 (B3,D4,G4):4 (C4,E4,G4):4 " * 2)
+    lh = S("C3:4 F2:4 G2:4 C3:4 " * 2, vel=70)
+    write("medium", "Chords I-IV-V-I in C", 80, rh, lh)
+    # broken chords
+    rh = S("C4:1 E4:1 G4:1 E4:1 C4:1 F4:1 A4:1 F4:1 B3:1 D4:1 G4:1 D4:1 C4:1 E4:1 G4:2 ")
+    lh = S("C3:4 F2:4 G2:4 C3:4", vel=70)
+    write("medium", "Broken Chords in C", 90, rh, lh)
+
+    c2 = scale("C4", 2)
+    write("hard", "C Major Scale - 2 Octaves Hands Together", 100,
+          keys_to_notes(c2, 0.5), keys_to_notes([k - 12 for k in c2], 0.5, vel=70))
+    arps = []
+    for chord in (["C4", "E4", "G4"], ["F4", "A4", "C5"], ["G4", "B4", "D5"]):
+        ks = [n(x) for x in chord]
+        up = ks + [k + 12 for k in ks] + [ks[0] + 24]
+        arps += up + up[-2::-1]
+    write("hard", "Arpeggios C F G - 2 Octaves", 100, keys_to_notes(arps, 0.5), [])
+    chrom = list(range(n("C4"), n("C5") + 1))
+    chrom = chrom + chrom[-2::-1]
+    write("hard", "Chromatic Scale - Right Hand", 100, keys_to_notes(chrom, 0.5), [])
+
+
 # title -> (composer / source, category)
 META = {
     "Twinkle Twinkle Little Star": ("Traditional", "Kids & Folk"),
@@ -323,6 +380,17 @@ META = {
 }
 
 
+EXERCISE_TITLES = [
+    "C Position - Right Hand", "C Position - Left Hand", "C Position - Hands Together",
+    "C Major Scale - Right Hand", "C Major Scale - Left Hand", "C Major Scale - Hands Together",
+    "G Major Scale - Hands Together", "F Major Scale - Hands Together", "Chords I-IV-V-I in C",
+    "Broken Chords in C", "C Major Scale - 2 Octaves Hands Together", "Arpeggios C F G - 2 Octaves",
+    "Chromatic Scale - Right Hand",
+]
+for _t in EXERCISE_TITLES:
+    META[_t] = ("Practice exercise", "Exercises")
+
+
 def write_index():
     import json
     entries = []
@@ -342,7 +410,7 @@ if __name__ == "__main__":
     for fn in [twinkle, mary, frere_jacques, row_row, jingle_bells, ode_to_joy,
                fur_elise_opening, minuet_in_g, canon_in_d, greensleeves,
                bach_prelude_c, ode_to_joy_chords,
-               amazing_grace, silent_night, saints, joy_to_the_world]:
+               amazing_grace, silent_night, saints, joy_to_the_world, exercises]:
         fn()
     write_index()
     for level in ("easy", "medium", "hard"):
