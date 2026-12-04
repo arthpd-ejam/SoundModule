@@ -33,19 +33,76 @@ namespace {
 constexpr int kChannel = 0;
 constexpr int kMaxVoices = 128;
 
-enum class EvType { NoteOn, NoteOff, Control, PitchBend, SetPreset, SetVolume, AllOff, Fx };
+enum class EvType { NoteOn, NoteOff, Control, PitchBend, SetPreset, SetVolume, AllOff, Fx, ChannelVolume };
 
 struct Event {
     EvType type;
     int a;
     int b;
     float f;
+    int ch = 0;   // synth channel: 0 = the player's notes, 1 = notes the app plays
 };
 
 /** Tiny built-in sound effects (UI feedback), mixed on top of the synth. */
 struct FxVoice {
     float freq = 0, freqEnd = 0, phase = 0, amp = 0, t = 0, dur = 0;
     bool active = false;
+};
+
+
+/** Small Freeverb-style stereo reverb (4 combs + 2 allpasses per side). */
+class Reverb {
+public:
+    void prepare(int rate) {
+        const int combs[4] = {1116, 1188, 1277, 1356};
+        const int alls[2] = {556, 441};
+        float sc = rate / 44100.0f;
+        for (int c = 0; c < 2; c++) {
+            int spread = c == 0 ? 0 : 23;
+            for (int i = 0; i < 4; i++) { comb[c][i].assign((size_t)((combs[i] + spread) * sc), 0.0f); combIdx[c][i] = 0; store[c][i] = 0; }
+            for (int i = 0; i < 2; i++) { all[c][i].assign((size_t)((alls[i] + spread) * sc), 0.0f); allIdx[c][i] = 0; }
+        }
+        ready = true;
+    }
+
+    void process(float* out, int frames, float wet, float room) {
+        if (!ready || wet <= 0.0001f) return;
+        const float feedback = 0.70f + room * 0.28f;
+        const float damp = 0.3f;
+        for (int n = 0; n < frames; n++) {
+            float in = (out[2 * n] + out[2 * n + 1]) * 0.03f;
+            for (int c = 0; c < 2; c++) {
+                float acc = 0;
+                for (int i = 0; i < 4; i++) {
+                    std::vector<float>& b = comb[c][i];
+                    size_t& idx = combIdx[c][i];
+                    float y = b[idx];
+                    store[c][i] = y * (1 - damp) + store[c][i] * damp;
+                    b[idx] = in + store[c][i] * feedback;
+                    if (++idx >= b.size()) idx = 0;
+                    acc += y;
+                }
+                for (int i = 0; i < 2; i++) {
+                    std::vector<float>& b = all[c][i];
+                    size_t& idx = allIdx[c][i];
+                    float bo = b[idx];
+                    float o = -acc + bo;
+                    b[idx] = acc + bo * 0.5f;
+                    if (++idx >= b.size()) idx = 0;
+                    acc = o;
+                }
+                out[2 * n + c] += acc * wet;
+            }
+        }
+    }
+
+private:
+    bool ready = false;
+    std::vector<float> comb[2][4];
+    std::vector<float> all[2][2];
+    size_t combIdx[2][4] = {};
+    size_t allIdx[2][2] = {};
+    float store[2][4] = {};
 };
 
 struct PresetInfo {
@@ -88,7 +145,10 @@ public:
         if (!font) return false;
         tsf_set_output(font, TSF_STEREO_INTERLEAVED, currentRate.load(), 0.0f);
         tsf_set_max_voices(font, kMaxVoices);
-        tsf_channel_set_presetindex(font, kChannel, 0);
+        tsf_channel_set_presetindex(font, 0, 0);
+        tsf_channel_set_presetindex(font, 1, 0);
+        tsf_channel_set_volume(font, 0, chVol[0].load());
+        tsf_channel_set_volume(font, 1, chVol[1].load());
         tsf_set_volume(font, volume.load());
 
         std::vector<PresetInfo> list;
@@ -140,6 +200,7 @@ public:
         for (const Event& e : pending) apply(e);
         pending.clear();
         tsf_render_float(synth, out, numFrames, 0);
+        reverb.process(out, numFrames, reverbWet.load(), reverbRoom.load());
         renderFx(out, numFrames);
         return oboe::DataCallbackResult::Continue;
     }
@@ -173,6 +234,7 @@ private:
         // Two bursts is the usual sweet spot between latency and glitches.
         stream->setBufferSizeInFrames(stream->getFramesPerBurst() * 2);
         int rate = stream->getSampleRate();
+        if (rate != reverbRate) { reverb.prepare(rate); reverbRate = rate; }
         if (rate != currentRate.load()) {
             currentRate.store(rate);
             std::lock_guard<std::mutex> lk(mtx);
@@ -192,11 +254,11 @@ private:
     void apply(const Event& e) {
         switch (e.type) {
             case EvType::NoteOn:
-                if (e.b > 0) tsf_channel_note_on(synth, kChannel, e.a, e.b / 127.0f);
-                else tsf_channel_note_off(synth, kChannel, e.a);
+                if (e.b > 0) tsf_channel_note_on(synth, e.ch, e.a, e.b / 127.0f);
+                else tsf_channel_note_off(synth, e.ch, e.a);
                 break;
             case EvType::NoteOff:
-                tsf_channel_note_off(synth, kChannel, e.a);
+                tsf_channel_note_off(synth, e.ch, e.a);
                 break;
             case EvType::Control:
                 // Bank select is handled by the app's sound list, not the keyboard.
@@ -207,18 +269,26 @@ private:
                 tsf_channel_set_pitchwheel(synth, kChannel, e.a);
                 break;
             case EvType::SetPreset:
-                tsf_channel_sounds_off_all(synth, kChannel);
-                tsf_channel_set_presetindex(synth, kChannel, e.a);
+                for (int c = 0; c < 2; c++) {
+                    tsf_channel_sounds_off_all(synth, c);
+                    tsf_channel_set_presetindex(synth, c, e.a);
+                    tsf_channel_set_volume(synth, c, chVol[c].load());
+                }
                 break;
             case EvType::SetVolume:
                 tsf_set_volume(synth, e.f);
+                break;
+            case EvType::ChannelVolume:
+                tsf_channel_set_volume(synth, e.a, e.f);
                 break;
             case EvType::Fx:
                 startFx(e.a);
                 break;
             case EvType::AllOff:
-                tsf_channel_set_sustain(synth, kChannel, 0);
-                tsf_channel_sounds_off_all(synth, kChannel);
+                for (int c = 0; c < 2; c++) {
+                    tsf_channel_set_sustain(synth, c, 0);
+                    tsf_channel_sounds_off_all(synth, c);
+                }
                 break;
         }
     }
@@ -269,6 +339,14 @@ private:
             }
         }
     }
+
+public:
+    std::atomic<float> chVol[2] = {{1.0f}, {1.0f}};
+    std::atomic<float> reverbWet{0.0f};
+    std::atomic<float> reverbRoom{0.6f};
+private:
+    Reverb reverb;
+    int reverbRate = 0;
 
     std::mutex mtx;          // guards synth + pending
     std::mutex streamMtx;    // guards stream
@@ -375,6 +453,29 @@ JNIEXPORT void JNICALL FN(setVolume)(JNIEnv*, jobject, jfloat v) {
 
 JNIEXPORT void JNICALL FN(playFx)(JNIEnv*, jobject, jint kind) {
     engine().push({EvType::Fx, kind, 0, 0.0f});
+}
+
+JNIEXPORT void JNICALL FN(noteOnCh)(JNIEnv*, jobject, jint ch, jint key, jint vel) {
+    Event e{EvType::NoteOn, key, vel, 0.0f};
+    e.ch = ch & 1;
+    engine().push(e);
+}
+
+JNIEXPORT void JNICALL FN(noteOffCh)(JNIEnv*, jobject, jint ch, jint key) {
+    Event e{EvType::NoteOff, key, 0, 0.0f};
+    e.ch = ch & 1;
+    engine().push(e);
+}
+
+/** ch 0 = the player's notes, ch 1 = notes the app plays. */
+JNIEXPORT void JNICALL FN(setChannelVolume)(JNIEnv*, jobject, jint ch, jfloat v) {
+    engine().chVol[ch & 1].store(v);
+    engine().push({EvType::ChannelVolume, ch & 1, 0, v});
+}
+
+JNIEXPORT void JNICALL FN(setReverb)(JNIEnv*, jobject, jfloat wet, jfloat room) {
+    engine().reverbWet.store(wet);
+    engine().reverbRoom.store(room);
 }
 
 JNIEXPORT void JNICALL FN(allNotesOff)(JNIEnv*, jobject) {

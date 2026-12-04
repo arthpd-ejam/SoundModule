@@ -36,6 +36,9 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
     interface Host {
         fun tutorialNoteOn(key: Int, velocity: Int)
         fun tutorialNoteOff(key: Int)
+        /** Sounds for the player's own notes (touch keys, recordings): uses "my hand" volume. */
+        fun tutorialPlayerNoteOn(key: Int, velocity: Int)
+        fun tutorialPlayerNoteOff(key: Int)
         fun tutorialChooseSong()
         fun tutorialOpenSettings()
         fun tutorialOpenKeyboardSetup()
@@ -116,6 +119,10 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
     private val progress = ProgressView(ctx)
     private val notesView = NotesView(ctx)
     private val results = LinearLayout(ctx)
+    private val sessionErrors = HashMap<Int, Int>()
+    private val resultTrouble = LinearLayout(ctx).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER }
+    private val historyChart = HistoryChart(ctx)
+    private val goalRing = GoalRing(ctx)
     private val tvStars = TextView(ctx)
     private val tvResultTitle = TextView(ctx)
     private val tvResultBody = TextView(ctx)
@@ -158,6 +165,11 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         btnRec = button("⏺ Rec") { if (recording) stopRec() else startRec() }
         lateinit var more: Button
         more = button("⋯ More") { showMoreMenu(more) }
+        bar.addView(goalRing, LayoutParams(dp(34f).toInt(), dp(34f).toInt()).apply { leftMargin = dp(4f).toInt(); rightMargin = dp(4f).toInt() })
+        goalRing.setOnClickListener {
+            val goal = prefs.getInt("dailyGoalMin", 15)
+            notesView.toast(if (goal == 0) "Daily goal is off (⚙ Settings)" else "${todaySeconds() / 60} of $goal min today")
+        }
         button("⚙") { pause(); host.tutorialOpenSettings() }
         tvScore = TextView(ctx).apply { setTextColor(Color.LTGRAY); textSize = 14f; setPadding(dp(10f).toInt(), 0, dp(10f).toInt(), 0) }
         bar.addView(tvScore)
@@ -199,6 +211,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
     private var verses = 1
 
     private fun rebuildSong() {
+        saveTrouble()
         val b = baseSong ?: return
         stop()
         val s = b.repeated(verses)
@@ -207,6 +220,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         leadIn = -max(2.0, s.beatsPerBar * s.beatSec)
         applyFold()
         chords = Chords.detect(s)
+        cachedSpots = troubleSpots()
         restart()
     }
 
@@ -269,6 +283,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             if (fxOn) host.tutorialFx(if (combo >= 5 && combo % 5 == 0) 3 else 1)
         } else if (time > leadIn || playing) {
             wrong++
+            addError(time)
             wrongThisPass++
             combo = 0
             notesView.wrong(key)
@@ -474,7 +489,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             for (n in s.notes) {
                 if (n.start > t - 0.25) break
                 if (n.state == 0 && isUserNote(n)) {
-                    n.state = 2; misses++; combo = 0
+                    n.state = 2; misses++; combo = 0; addError(n.start)
                     notesView.missed()
                     if (fxOn) host.tutorialFx(2)
                 }
@@ -498,6 +513,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         btnSpeed.text = if (isAuto) "Auto ${(autoSpeed * 100).toInt()}%" else "${(speeds[speedIdx] * 100).toInt()}%"
         btnLoop.text = if (loopOn) "🔁 Loop on" else if (loopA >= 0) "🔁 A set" else "🔁 Off"
         btnMetro.text = if (metronome) "🥁 On" else "🥁 Off"
+        goalRing.invalidate()
         val s = song
         tvScore.text = when {
             s == null -> "Pick a song to start"
@@ -521,6 +537,8 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         m.add(0, 4, 3, "▶ Play my recording")
         m.add(0, 5, 4, "💾 Save my recording")
         m.add(0, 6, 5, "🎯 Note reading game")
+        m.add(0, 7, 6, "⚠ Trouble spots in this song")
+        m.add(0, 8, 7, "📈 My progress on this song")
         pm.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> { showStaff = !showStaff; prefs.edit().putBoolean("showStaff", showStaff).apply(); notesView.invalidate() }
@@ -529,6 +547,8 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
                 4 -> playTake()
                 5 -> saveTake()
                 6 -> { pause(); host.tutorialNoteGame() }
+                7 -> showTroubleSpots()
+                8 -> showHistory()
             }
             true
         }
@@ -665,8 +685,8 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         val base = android.os.SystemClock.uptimeMillis() + 300
         for (e in take) {
             takeHandler.postAtTime({
-                if (e.on) { host.tutorialNoteOn(e.key, max(1, e.vel)); takeDown[e.key] = true }
-                else { host.tutorialNoteOff(e.key); takeDown[e.key] = false }
+                if (e.on) { host.tutorialPlayerNoteOn(e.key, max(1, e.vel)); takeDown[e.key] = true }
+                else { host.tutorialPlayerNoteOff(e.key); takeDown[e.key] = false }
                 notesView.invalidate()
             }, takeToken, base + e.ms - first)
         }
@@ -676,7 +696,7 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
 
     private fun stopTake() {
         takeHandler.removeCallbacksAndMessages(takeToken)
-        if (playingTake) for (k in 0..127) if (takeDown[k]) { host.tutorialNoteOff(k); takeDown[k] = false }
+        if (playingTake) for (k in 0..127) if (takeDown[k]) { host.tutorialPlayerNoteOff(k); takeDown[k] = false }
         playingTake = false
         notesView.invalidate()
     }
@@ -708,6 +728,170 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         host.tutorialSaveTake(file.toByteArray(), "My take - ${baseSong?.title ?: "song"} - $stamp")
     }
 
+
+    // ================================================================ trouble spots, history, daily goal
+
+    private var cachedSpots: List<Pair<Int, Int>> = emptyList()
+
+    private fun barLen(): Double = song?.let { it.beatSec * it.beatsPerBar }?.takeIf { it > 0 } ?: 2.0
+
+    /** Bar number (0-based) for a song time; verses map onto the same bars. */
+    private fun barOf(t: Double): Int {
+        val s = song ?: return 0
+        var x = max(0.0, t)
+        if (s.verseSpan > 0) x %= s.verseSpan
+        return (x / barLen()).toInt()
+    }
+
+    private fun addError(t: Double) {
+        if (t < 0) return
+        val b = barOf(t)
+        sessionErrors[b] = (sessionErrors[b] ?: 0) + 1
+    }
+
+    /** Merges this session's mistakes into the song's saved trouble map (older sessions fade out). */
+    private fun saveTrouble() {
+        val key = songKey ?: return
+        if (sessionErrors.isEmpty()) return
+        val old = try { org.json.JSONObject(prefs.getString("trouble:$key", "{}")!!) } catch (_: Exception) { org.json.JSONObject() }
+        val merged = org.json.JSONObject()
+        val keys = old.keys().asSequence().toMutableSet() + sessionErrors.keys.map { it.toString() }
+        for (k in keys) {
+            val v = old.optDouble(k, 0.0) * 0.7 + (sessionErrors[k.toInt()] ?: 0)
+            if (v >= 0.5) merged.put(k, v)
+        }
+        prefs.edit().putString("trouble:$key", merged.toString()).apply()
+        sessionErrors.clear()
+        cachedSpots = troubleSpots()
+    }
+
+    /** Up to 3 bar ranges with the most mistakes, as (firstBar, lastBar). */
+    private fun troubleSpots(): List<Pair<Int, Int>> {
+        val key = songKey ?: return emptyList()
+        val o = try { org.json.JSONObject(prefs.getString("trouble:$key", "{}")!!) } catch (_: Exception) { return emptyList() }
+        val scores = o.keys().asSequence().associate { it.toInt() to o.optDouble(it) }.filterValues { it >= 1.5 }
+        val top = scores.entries.sortedByDescending { it.value }.take(5).map { it.key }.sorted()
+        val ranges = mutableListOf<Pair<Int, Int>>()
+        for (b in top) {
+            val last = ranges.lastOrNull()
+            if (last != null && b <= last.second + 1) ranges[ranges.size - 1] = last.first to b else ranges.add(b to b)
+        }
+        return ranges.sortedByDescending { r -> (r.first..r.second).sumOf { scores[it] ?: 0.0 } }.take(3)
+    }
+
+    private fun barLabel(r: Pair<Int, Int>) = if (r.first == r.second) "bar ${r.first + 1}" else "bars ${r.first + 1}–${r.second + 1}"
+
+    /** Loops the given bars at auto speed. */
+    private fun practiceBars(r: Pair<Int, Int>) {
+        val s = song ?: return
+        loopA = r.first * barLen()
+        loopB = min(s.duration, (r.second + 1) * barLen())
+        if (!isAuto) { speedIdx = speeds.size; autoSpeed = 0.6 }
+        restart()
+        notesView.toast("🎯 Looping ${barLabel(r)}")
+        play()
+    }
+
+    private fun showTroubleSpots() {
+        pause()
+        saveTrouble()
+        val spots = troubleSpots()
+        if (spots.isEmpty()) { notesView.toast("No trouble spots yet — play the song first"); return }
+        android.app.AlertDialog.Builder(context)
+            .setTitle("Trouble spots")
+            .setItems(spots.map { "🎯 Practice " + barLabel(it) }.toTypedArray()) { _, i -> practiceBars(spots[i]) }
+            .setNeutralButton("Clear") { _, _ -> songKey?.let { prefs.edit().remove("trouble:$it").apply() }; cachedSpots = emptyList(); progress.invalidate() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun loadHistory(): List<org.json.JSONObject> {
+        val key = songKey ?: return emptyList()
+        return try {
+            val a = org.json.JSONArray(prefs.getString("history:$key", "[]"))
+            (0 until a.length()).map { a.getJSONObject(it) }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    private fun saveHistory(acc: Int, stars: Int) {
+        val key = songKey ?: return
+        val list = loadHistory().takeLast(39).toMutableList()
+        list.add(org.json.JSONObject()
+            .put("t", System.currentTimeMillis()).put("acc", acc).put("stars", stars)
+            .put("speed", (speed() * 100).toInt()).put("mode", mode.ordinal).put("hands", handIdx))
+        prefs.edit().putString("history:$key", org.json.JSONArray(list).toString()).apply()
+    }
+
+    private fun showHistory() {
+        pause()
+        val h = loadHistory()
+        if (h.isEmpty()) { notesView.toast("No results yet — finish the song once"); return }
+        val fmt = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
+        val accs = h.map { it.optInt("acc") }
+        val box = LinearLayout(context).apply { orientation = VERTICAL; setPadding(dp(20f).toInt(), dp(8f).toInt(), dp(20f).toInt(), 0) }
+        box.addView(HistoryChart(context).apply { data = accs }, LayoutParams(LayoutParams.MATCH_PARENT, dp(120f).toInt()))
+        val recent = accs.takeLast(5)
+        box.addView(TextView(context).apply {
+            textSize = 14f
+            setPadding(0, dp(8f).toInt(), 0, 0)
+            text = "Attempts: ${h.size}\nBest: ${accs.max()}%\nLast 5 average: ${recent.average().toInt()}%\n" +
+                "First: ${fmt.format(java.util.Date(h.first().optLong("t")))}   ·   Latest: ${fmt.format(java.util.Date(h.last().optLong("t")))}"
+        })
+        android.app.AlertDialog.Builder(context)
+            .setTitle("My progress · ${baseSong?.title ?: ""}")
+            .setView(box)
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun todaySeconds(): Int {
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        return prefs.getInt("practice:$day", 0) + unsavedPractice.toInt()
+    }
+
+    /** Accuracy over past attempts as bars (newest on the right). */
+    private inner class HistoryChart(ctx: Context) : View(ctx) {
+        var data: List<Int> = emptyList()
+            set(v) { field = v.takeLast(20); invalidate() }
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val r = RectF()
+        override fun onDraw(c: Canvas) {
+            if (data.isEmpty()) return
+            val w = width.toFloat(); val h = height.toFloat()
+            val bw = w / data.size
+            p.color = Color.argb(60, 255, 255, 255)
+            c.drawRect(0f, h * 0.05f, w, h * 0.05f + 1.5f, p) // 95% line
+            data.forEachIndexed { i, a ->
+                p.color = when { a >= 95 -> Color.rgb(255, 214, 0); a >= 80 -> Color.rgb(105, 240, 174); a >= 50 -> Color.rgb(41, 182, 246); else -> Color.rgb(255, 110, 110) }
+                if (i < data.size - 1) p.alpha = 150
+                r.set(i * bw + bw * 0.15f, h - h * a / 100f, (i + 1) * bw - bw * 0.15f, h)
+                c.drawRoundRect(r, 4f, 4f, p)
+            }
+        }
+    }
+
+    /** Small ring in the top bar: today's practice minutes vs the daily goal. */
+    private inner class GoalRing(ctx: Context) : View(ctx) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val t = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+        private val r = RectF()
+        override fun onDraw(c: Canvas) {
+            val goal = prefs.getInt("dailyGoalMin", 15)
+            if (goal == 0) return
+            val frac = min(1f, todaySeconds() / (goal * 60f))
+            val sw = width * 0.12f
+            r.set(sw, sw, width - sw, height - sw)
+            p.strokeWidth = sw
+            p.color = Color.rgb(45, 42, 75)
+            c.drawArc(r, 0f, 360f, false, p)
+            p.color = if (frac >= 1f) Color.rgb(255, 214, 0) else Color.rgb(105, 240, 174)
+            c.drawArc(r, -90f, 360f * frac, false, p)
+            t.textSize = height * 0.32f
+            t.color = Color.WHITE
+            c.drawText(if (frac >= 1f) "✓" else "${todaySeconds() / 60}", width / 2f, height / 2f + t.textSize * 0.35f, t)
+        }
+    }
+
     // ================================================================ auto speed & practice time
 
     private fun bumpAutoSpeed() {
@@ -728,6 +912,12 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             .putInt("practiceTotal", prefs.getInt("practiceTotal", 0) + unsavedPractice.toInt())
             .apply()
         unsavedPractice = 0.0
+        val goal = prefs.getInt("dailyGoalMin", 15)
+        if (goal > 0 && today >= goal * 60 && !prefs.getBoolean("goalDone:$day", false)) {
+            prefs.edit().putBoolean("goalDone:$day", true).apply()
+            notesView.toast("🎉 Daily goal reached!")
+            if (fxOn) host.tutorialFx(3)
+        }
     }
 
     // ================================================================ results
@@ -756,6 +946,8 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         b("⟲ Try again") { restart(); play() }
         b("☰ Other song") { hideResults(); host.tutorialChooseSong() }
         b("Close") { hideResults() }
+        results.addView(historyChart, LayoutParams(dp(320f).toInt(), dp(70f).toInt()).apply { topMargin = dp(8f).toInt() })
+        results.addView(resultTrouble)
         results.addView(buttons)
     }
 
@@ -798,6 +990,21 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
             if (acc >= 0.9 && autoSpeed < 1.0) { bumpAutoSpeed(); lines.add("⏩ Speed up! Next try at ${(autoSpeed * 100).toInt()}%") }
             else if (acc < 0.9) lines.add("Auto speed stays at ${(autoSpeed * 100).toInt()}% until you reach 90%")
         }
+        // Progress history and trouble spots
+        saveHistory((acc * 100).toInt(), stars)
+        saveTrouble()
+        val spots = troubleSpots()
+        resultTrouble.removeAllViews()
+        if (spots.isNotEmpty()) {
+            lines.add("⚠ Trouble spots: " + spots.joinToString(", ") { barLabel(it) })
+            resultTrouble.addView(Button(context).apply {
+                text = "🎯 Practice ${barLabel(spots.first())}"
+                isAllCaps = false
+                setOnClickListener { hideResults(); practiceBars(spots.first()) }
+            })
+        }
+        historyChart.data = loadHistory().map { it.optInt("acc") }
+        historyChart.visibility = if (historyChart.data.size >= 2) View.VISIBLE else View.GONE
         tvResultBody.text = lines.joinToString("\n")
         results.visibility = View.VISIBLE
         if (fxOn && stars >= 2) host.tutorialFx(3)
@@ -828,6 +1035,9 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
                 p.color = Color.argb(110, 255, 214, 0)
                 r.set(x(loopA), cy - dp(8f), if (loopOn) x(loopB) else x(loopA) + dp(3f), cy + dp(8f)); c.drawRoundRect(r, dp(3f), dp(3f), p)
             }
+            // trouble spots (red ticks)
+            p.color = Color.rgb(255, 110, 110)
+            for ((a, b) in cachedSpots) r.set(x(a * barLen()), cy - dp(9f), max(x(a * barLen()) + dp(3f), x((b + 1) * barLen())), cy - dp(5f)).also { c.drawRoundRect(r, 2f, 2f, p) }
             // played portion
             p.color = Color.rgb(41, 182, 246)
             r.set(pad, cy - dp(3f), x(time), cy + dp(3f)); c.drawRoundRect(r, dp(3f), dp(3f), p)
@@ -947,14 +1157,14 @@ class TutorialView(ctx: Context, private val host: Host) : LinearLayout(ctx) {
         private fun touchOn(id: Int, key: Int) {
             if (key < 0) return
             pointerKeys.put(id, key)
-            host.tutorialNoteOn(key, 100)
+            host.tutorialPlayerNoteOn(key, 100)
             userNoteOn(key)
         }
 
         private fun touchOff(id: Int) {
             val key = pointerKeys.get(id, -1)
             pointerKeys.delete(id)
-            if (key >= 0) { host.tutorialNoteOff(key); userNoteOff(key) }
+            if (key >= 0) { host.tutorialPlayerNoteOff(key); userNoteOff(key) }
         }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {

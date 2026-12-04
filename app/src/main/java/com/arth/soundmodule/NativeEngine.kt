@@ -26,6 +26,14 @@ object NativeEngine {
     external fun setVolume(volume: Float)
     external fun allNotesOff()
 
+    /** Channel 0 = the player's notes, channel 1 = notes the app plays (Learn mode). */
+    external fun noteOnCh(channel: Int, key: Int, velocity: Int)
+    external fun noteOffCh(channel: Int, key: Int)
+    external fun setChannelVolume(channel: Int, volume: Float)
+
+    /** wet 0..~0.4, room 0..1 */
+    external fun setReverb(wet: Float, room: Float)
+
     /** UI feedback sounds: 1 = correct, 2 = wrong, 3 = combo. */
     external fun playFx(kind: Int)
 }

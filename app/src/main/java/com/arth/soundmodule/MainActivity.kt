@@ -179,6 +179,7 @@ class MainActivity : Activity() {
         sbVolume = findViewById(R.id.sbVolume)
 
         val audioOk = NativeEngine.start()
+        applySoundSettings()
         tvAudio.text = if (audioOk) NativeEngine.audioInfo() else "Audio: failed to start"
 
         setupVelocity()
@@ -918,6 +919,19 @@ class MainActivity : Activity() {
         Triple("Strings", 0, 48), Triple("Choir", 0, 52),
     )
 
+    /** Reverb and the separate volumes for the player's notes and the app's notes. */
+    private fun applySoundSettings() {
+        fun curve(p: Int) = (p / 100f).let { it * it }
+        NativeEngine.setChannelVolume(0, curve(prefs.getInt("volMine", 100)))
+        NativeEngine.setChannelVolume(1, curve(prefs.getInt("volApp", 75)))
+        when (prefs.getInt("reverb", 1)) {
+            0 -> NativeEngine.setReverb(0f, 0.5f)
+            1 -> NativeEngine.setReverb(0.18f, 0.45f)
+            2 -> NativeEngine.setReverb(0.28f, 0.75f)
+            else -> NativeEngine.setReverb(0.38f, 0.95f)
+        }
+    }
+
     private fun applyLearnSound() {
         val (_, bank, number) = learnSounds[prefs.getInt("learnSound", 0).coerceIn(0, learnSounds.size - 1)]
         if (currentFontKey != builtInKey) {
@@ -964,11 +978,25 @@ class MainActivity : Activity() {
         v.slider("Volume", prefs.getInt("volume", 80), 100) {
             applyVolume(it); prefs.edit().putInt("volume", it).apply()
         }
+        v.slider("My hand volume", prefs.getInt("volMine", 100), 100) {
+            prefs.edit().putInt("volMine", it).apply(); applySoundSettings()
+        }
+        v.slider("Other hand volume", prefs.getInt("volApp", 75), 100) {
+            prefs.edit().putInt("volApp", it).apply(); applySoundSettings()
+        }
+        v.note("\"Other hand\" is what the app plays for you (the hand you're not practicing, or Watch mode).")
+        v.options("Reverb", listOf("Off", "Room", "Hall", "Church"), prefs.getInt("reverb", 1)) {
+            prefs.edit().putInt("reverb", it).apply(); applySoundSettings()
+        }
         v.toggle("Effect sounds", prefs.getBoolean("fxSounds", true)) {
             prefs.edit().putBoolean("fxSounds", it).apply(); tutorial.applySettings()
         }
 
         v.section("Practice")
+        val goals = listOf(0, 5, 10, 15, 20, 30)
+        v.options("Daily goal", goals.map { if (it == 0) "Off" else "$it min" }, goals.indexOf(prefs.getInt("dailyGoalMin", 15)).coerceAtLeast(0)) {
+            prefs.edit().putInt("dailyGoalMin", goals[it]).apply(); tutorial.applySettings()
+        }
         v.options("Note names", listOf("Off", "C D E", "Do Re Mi"), prefs.getInt("noteNames", 1)) {
             prefs.edit().putInt("noteNames", it).apply(); tutorial.applySettings()
         }
@@ -1003,10 +1031,13 @@ class MainActivity : Activity() {
     private val midiRequest = 43
 
     private val tutorialHost = object : TutorialView.Host {
+        // Notes the app plays (other hand, Watch mode) go to channel 1 so they have their own volume.
         override fun tutorialNoteOn(key: Int, velocity: Int) =
-            NativeEngine.noteOn((key + transpose).coerceIn(0, 127), velocity)
+            NativeEngine.noteOnCh(1, (key + transpose).coerceIn(0, 127), velocity)
         override fun tutorialNoteOff(key: Int) =
-            NativeEngine.noteOff((key + transpose).coerceIn(0, 127))
+            NativeEngine.noteOffCh(1, (key + transpose).coerceIn(0, 127))
+        override fun tutorialPlayerNoteOn(key: Int, velocity: Int) = NativeEngine.noteOn(key, velocity)
+        override fun tutorialPlayerNoteOff(key: Int) = NativeEngine.noteOff(key)
         override fun tutorialChooseSong() = chooseTutorialSong()
         override fun tutorialOpenSettings() = openSettings()
         override fun tutorialOpenKeyboardSetup() = openSetup()
@@ -1155,7 +1186,8 @@ class MainActivity : Activity() {
         val total = prefs.getInt("practiceTotal", 0)
         val parts = mutableListOf<String>()
         if (streak > 0) parts.add("🔥 $streak-day streak")
-        parts.add("${today / 60} min today")
+        val goal = prefs.getInt("dailyGoalMin", 15)
+        parts.add(if (goal > 0) "${today / 60}/$goal min today" + (if (today >= goal * 60) " ✓" else "") else "${today / 60} min today")
         parts.add(if (total >= 3600) "%.1f h total".format(total / 3600.0) else "${total / 60} min total")
         return parts.joinToString("  ·  ")
     }
